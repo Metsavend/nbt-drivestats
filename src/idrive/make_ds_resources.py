@@ -16,6 +16,7 @@ def build_resources(out_dir):
 
     texts = {
         3: "Drive Stats",
+        # English (offset 0)
         100: "Drive Stats",
         101: "Fuel History (1 km / 10 km)",
         102: "Engine & DPF (N47 / N57)",
@@ -26,6 +27,7 @@ def build_resources(out_dir):
         108: "Fault Codes (DTC Reader)",
         200: "Fuel History",
         203: "Reset Current History",
+        204: "10 km interval (off = 1 km)",
         300: "Engine & DPF",
         307: "Refresh UDS Now",
         400: "Performance Timer",
@@ -35,6 +37,27 @@ def build_resources(out_dir):
         700: "Battery & IBS",
         800: "Fault Codes",
         801: "Scan Fault Codes (Read-Only)",
+        # Estonian (offset +1000)
+        1100: "Sõidustatistika",
+        1101: "Kütusekulu (1 km / 10 km)",
+        1102: "Mootor ja DPF (N47 / N57)",
+        1104: "Kiirendustaimer (0-100)",
+        1105: "Sport ja Turbo (Rõhk / G)",
+        1106: "Pihustid (N47 / N57)",
+        1107: "Aku ja IBS",
+        1108: "Veakoodid (DTC lugeja)",
+        1200: "Kütusekulu",
+        1203: "Nulli praegune ajalugu",
+        1204: "10 km intervall (väljas = 1 km)",
+        1300: "Mootor ja DPF",
+        1307: "Uuenda andmeid kohe",
+        1400: "Kiirendustaimer",
+        1401: "Nulli parimad ajad",
+        1500: "Sport ja Turbo",
+        1600: "Pihustid",
+        1700: "Aku ja IBS",
+        1800: "Veakoodid",
+        1801: "Skänni veakoode (Read-Only)",
     }
     languages = ["de", "en-UK", "en-US", "es-US", "es-ES", "fr-FR", "fr-CA", "it", "pt", "ru"]
     with zipfile.ZipFile(out / "NbtDriveStats_ALL_Texts.zip", "w", zipfile.ZIP_DEFLATED) as zf:

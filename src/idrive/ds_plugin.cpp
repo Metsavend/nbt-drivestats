@@ -434,9 +434,24 @@ static void refreshModels(bool forceChart = false) {
     fclose(f);
 }
 
+static void applyLanguageTexts() {
+    if (!g_app) return;
+    unsigned off = g_langEt ? 1000u : 0u;
+    static const unsigned kTextModels[] = {
+        100u, 101u, 102u, 104u, 105u, 106u, 107u, 108u,
+        200u, 203u, 204u, 300u, 307u, 400u, 401u, 500u, 600u, 700u, 800u, 801u
+    };
+    for (size_t i = 0; i < sizeof(kTextModels) / sizeof(kTextModels[0]); ++i) {
+        unsigned id = kTextModels[i];
+        bmw::TextID tid(id + off);
+        g_app->updateModel(id, tid);
+    }
+}
+
 static bool onToggleLang(void*, const bmw::Parcel&) {
     g_langEt = !g_langEt;
     saveLang();
+    applyLanguageTexts();
     g_lastEngKey[0] = g_lastPerfKey[0] = g_lastSportKey[0] = '\0';
     g_lastInjKey[0] = g_lastBattKey[0] = g_lastDtcKey[0] = '\0';
     refreshModels();
@@ -558,6 +573,7 @@ static void* createApp(void* disp, const char* name, const void* b1, const void*
     g_app->addHandler(81u, dDtc);
 
     g_app->start();
+    if (g_langEt) applyLanguageTexts();
     launchBootScript();
 
     g_ticker = new (std::nothrow) Ticker();

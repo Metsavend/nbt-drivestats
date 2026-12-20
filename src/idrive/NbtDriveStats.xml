@@ -35,6 +35,7 @@
       <raBoolModel id="201"/>
       <raDataModel id="202"/>
       <textIdModel id="203" textId="203" preinst="false"/>
+      <textIdModel id="204" textId="204" preinst="false"/>
       <raImageModel id="210"/>
 
       <textIdModel id="300" textId="300" preinst="false"/>
@@ -77,7 +78,7 @@
       <!-- Fuel History (page 20): Volvo-style 15-bar colored vertical PNG chart + live 1km/10km checkbox -->
       <hmiState id="20" parentId="10" textModel="200" text="Fuel History">
         <components>
-          <checkbox id="230" action="21" model="201" text="10 km interval (off = 1 km)"/>
+          <checkbox id="230" action="21" model="201" textModel="204" text="10 km interval (off = 1 km)"/>
           <label id="231" model="202" text=""><properties><property id="1" value="true"/><property id="2" value="false"/></properties></label>
           <image id="240" model="210">
             <properties>
