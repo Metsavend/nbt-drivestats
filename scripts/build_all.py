@@ -31,22 +31,25 @@ def build_all():
     qcc = r"C:\QNX650\host\win32\x86\usr\bin\qcc.EXE"
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
 
-    # 1. A/B slot safe loader (libNbtDriveStats.so) - pure C
+    # 1. A/B slot safe loader (libNbtDriveStats.so) - pure C, zero external dependencies
     run([
         qcc, "-V4.4.2,gcc_ntox86", "-O2", "-Wall", "-Wextra",
-        "-shared", "-fPIC",
+        "-shared", "-fPIC", "-nostdlib",
         "-Wl,-soname,libNbtDriveStats.so",
         str(ROOT / "src" / "idrive" / "ds_loader.c"),
         "-o", str(BUILD_DIR / "libNbtDriveStats.so"),
     ], env)
 
-    # 2. Main RHMI plugin (libNbtDriveStatsMain.so) - links dynamically against HmiMain3D's BMW libs at runtime
+    # 2. Main RHMI plugin (libNbtDriveStatsMain.so) - exact BMW HmiMain3D C++ ABI (-ne + AppFramework/CoreFramework)
+    hmi_libs = pathlib.Path(os.environ.get("NBT_HMI_LIBS", r"C:\Users\raine\nbt-aacp-testnext\local\hmi-libs"))
+    if not (hmi_libs / "libAppFramework.A.so").is_file():
+        raise SystemExit(f"Missing BMW HMI link libs in {hmi_libs} (set NBT_HMI_LIBS)")
     run([
-        qcc, "-V4.4.2,gcc_ntox86_cpp", "-lang-c++", "-O2", "-Wall", "-Wextra",
+        qcc, "-V4.4.2,gcc_ntox86_cpp-ne", "-O2", "-Wall", "-Wextra",
         "-shared", "-fPIC", "-fno-exceptions", "-fno-rtti",
-        "-Wl,-soname,libNbtDriveStatsMain.so",
-        "-Wl,--allow-shlib-undefined",
+        "-Wl,-z,defs", "-Wl,-soname,libNbtDriveStatsMain.so",
         str(ROOT / "src" / "idrive" / "ds_plugin.cpp"),
+        "-L" + hmi_libs.as_posix(), "-lAppFramework.A", "-lCoreFramework.A",
         "-o", str(BUILD_DIR / "libNbtDriveStatsMain.so"),
     ], env)
 

@@ -7,6 +7,7 @@
  *   - Displays live N47 / N57 Engine & DPF + ZF 8HP Gearbox telemetry from nbt_drivestats_svc
  */
 #include "nbt_image_abi.hpp"
+#include "fuel_chart_png.hpp"
 #include <fcntl.h>
 #include <new>
 #include <spawn.h>
@@ -56,6 +57,7 @@ public:
     void addHandler(unsigned, const ActionDelegate&);
     void updateModel(unsigned, bool);
     void updateModel(unsigned, const char*);
+    void updateModel(unsigned, const Image&);
     bool start();
     void stop();
     void cdsAddPropertyChangedEventHandler(BasicString<char>&, unsigned, const CdsDelegate&);
@@ -189,43 +191,96 @@ static bool onExtTemp(void*, const bmw::BasicString<unsigned short>& v) {
     return true;
 }
 
-static void refreshModels() {
+static void parseBarsCsv(const char* s, double out[15]) {
+    for (int i = 0; i < 15; ++i) out[i] = -1.0;
+    const char* p = s;
+    for (int i = 0; i < 15 && p && *p; ++i) {
+        char* end = NULL;
+        out[i] = strtod(p, &end);
+        if (end == p) break;
+        p = (*end == ',') ? (end + 1) : end;
+    }
+}
+
+static uint8_t g_pngBuf[480000];
+static char g_lastChartKey[256] = "";
+static char g_lastEngKey[256] = "";
+
+static void parseEngRaw(const char* s, ds_chart::EngineDashData& d) {
+    memset(&d, 0, sizeof(d));
+    double vals[13];
+    for (int i = 0; i < 13; ++i) vals[i] = 0.0;
+    const char* p = s;
+    for (int i = 0; i < 13 && p && *p; ++i) {
+        char* end = NULL;
+        vals[i] = strtod(p, &end);
+        if (end == p) break;
+        p = (*end == ',') ? (end + 1) : end;
+    }
+    d.coolantC = vals[0];
+    d.oilC = vals[1];
+    d.extC = vals[2];
+    d.egsOilC = vals[3];
+    d.udsOk = vals[4] > 0.5;
+    d.regenActive = vals[5] > 0.5 ? 1 : 0;
+    d.sootG = vals[6];
+    d.ashG = vals[7];
+    d.dpfTempC = vals[8];
+    d.lastRegenKm = vals[9];
+    d.boostBar = vals[10];
+    d.railBar = vals[11];
+    d.battV = vals[12];
+}
+
+static void refreshModels(bool forceChart = false) {
     if (!g_app) return;
-    g_app->updateModel(201, g_interval10 ? "Interval: 10 km (click for 1 km)" : "Interval: 1 km (click for 10 km)");
+    g_app->updateModel(201u, g_interval10);
 
     FILE* f = fopen(kStateFile, "r");
     if (!f) {
-        g_app->updateModel(103, "DriveStats service starting...");
+        g_app->updateModel(103, "Drive Stats service starting...");
         return;
     }
     char line[256];
-    const char* barPrefix = g_interval10 ? "b10_" : "b1_";
     const char* hdrKey = g_interval10 ? "fuel_hdr_10=" : "fuel_hdr_1=";
+    const char* valKey = g_interval10 ? "v10=" : "v1=";
     size_t hdrLen = strlen(hdrKey);
-    size_t bpLen = strlen(barPrefix);
+    size_t valLen = strlen(valKey);
 
     while (fgets(line, sizeof(line), f)) {
         size_t n = strlen(line);
         while (n && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = '\0';
         if (strncmp(line, "hub_summary=", 12) == 0) g_app->updateModel(103, line + 12);
         else if (strncmp(line, hdrKey, hdrLen) == 0) g_app->updateModel(202, line + hdrLen);
-        else if (strncmp(line, barPrefix, bpLen) == 0 && line[bpLen + 2] == '=') {
-            int idx = (line[bpLen] - '0') * 10 + (line[bpLen + 1] - '0');
-            if (idx >= 0 && idx < 15) g_app->updateModel(210u + (unsigned)idx, line + bpLen + 3);
+        else if (strncmp(line, valKey, valLen) == 0) {
+            char key[256];
+            snprintf(key, sizeof(key), "%d:%s", g_interval10 ? 10 : 1, line + valLen);
+            if (forceChart || strcmp(key, g_lastChartKey) != 0) {
+                snprintf(g_lastChartKey, sizeof(g_lastChartKey), "%s", key);
+                double bars[15];
+                parseBarsCsv(line + valLen, bars);
+                unsigned pngLen = ds_chart::renderFuelChartPng(bars, g_interval10, g_pngBuf);
+                bmw::Image img(g_pngBuf, pngLen);
+                g_app->updateModel(210u, img);
+            }
         }
-        else if (strncmp(line, "eng_temps=", 10) == 0) g_app->updateModel(301, line + 10);
-        else if (strncmp(line, "dpf_status=", 11) == 0) g_app->updateModel(302, line + 11);
-        else if (strncmp(line, "dpf_mass=", 9) == 0) g_app->updateModel(303, line + 9);
-        else if (strncmp(line, "dpf_temp=", 9) == 0) g_app->updateModel(304, line + 9);
-        else if (strncmp(line, "eng_press=", 10) == 0) g_app->updateModel(305, line + 10);
-        else if (strncmp(line, "egs_oil=", 8) == 0) g_app->updateModel(306, line + 8);
+        else if (strncmp(line, "eng_raw=", 8) == 0) {
+            if (forceChart || strcmp(line + 8, g_lastEngKey) != 0) {
+                snprintf(g_lastEngKey, sizeof(g_lastEngKey), "%s", line + 8);
+                ds_chart::EngineDashData ed;
+                parseEngRaw(line + 8, ed);
+                unsigned pngLen = ds_chart::renderEngineDpfPng(ed, g_pngBuf);
+                bmw::Image img(g_pngBuf, pngLen);
+                g_app->updateModel(310u, img);
+            }
+        }
     }
     fclose(f);
 }
 
 static bool onToggleInterval(void*, const bmw::Parcel&) {
     g_interval10 = !g_interval10;
-    refreshModels();
+    refreshModels(true);
     return true;
 }
 
@@ -263,7 +318,7 @@ static void subscribeCds() {
     for (size_t i = 0; i < sizeof(kSubs) / sizeof(kSubs[0]); ++i) {
         bmw::BasicString<char> prop(kSubs[i].name);
         bmw::CdsDelegate d;
-        d.object = NULL;
+        d.object = &g_cds;
         d.stub = kSubs[i].fn;
         g_app->cdsAddPropertyChangedEventHandler(prop, 500u, d);
     }
@@ -312,9 +367,10 @@ static void* createApp(void* disp, const char* name, const void* b1, const void*
         *reinterpret_cast<const bmw::Bundle*>(b2));
     if (!g_app) return NULL;
 
-    bmw::ActionDelegate dToggle = {NULL, onToggleInterval};
-    bmw::ActionDelegate dReset  = {NULL, onResetHistory};
-    bmw::ActionDelegate dUds    = {NULL, onRefreshUds};
+    /* BMW Delegate checks object != NULL before invoking stub! */
+    bmw::ActionDelegate dToggle = {&g_cds, onToggleInterval};
+    bmw::ActionDelegate dReset  = {&g_cds, onResetHistory};
+    bmw::ActionDelegate dUds    = {&g_cds, onRefreshUds};
     g_app->addHandler(21u, dToggle);
     g_app->addHandler(22u, dReset);
     g_app->addHandler(31u, dUds);
@@ -339,6 +395,8 @@ static void destroyApp(void* app) {
 
 } // namespace
 
-extern "C" const PluginAppInfo pluginAppInfo = {
+extern "C" {
+PluginAppInfo pluginAppInfo = {
     1, 0, "NbtDriveStats", "DriveStats", createApp, destroyApp
 };
+}

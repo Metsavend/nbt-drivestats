@@ -239,25 +239,6 @@ static void pollUds(UdsData& u) {
     u.connected = any;
 }
 
-static void formatBar(char* out, size_t sz, int idx, double stepKm, double val) {
-    char meter[17];
-    int filled = 0;
-    if (val >= 0.0) {
-        filled = (int)(val + 0.5); /* 1 block = 1 L/100km, max 16 blocks */
-        if (filled < 1 && val > 0.1) filled = 1;
-        if (filled > 16) filled = 16;
-    }
-    for (int i = 0; i < 16; ++i) meter[i] = (i < filled) ? '#' : '-';
-    meter[16] = '\0';
-
-    int distStart = (idx + 1) * (int)stepKm;
-    if (val >= 0.0) {
-        snprintf(out, sz, "-%3d km  [%s]  %4.1f L/100", distStart, meter, val);
-    } else {
-        snprintf(out, sz, "-%3d km  [----------------]   --.-", distStart);
-    }
-}
-
 static void writeState(const FuelRing& r1, const FuelRing& r10, const CdsData& cds,
                        const UdsData& uds, double liveL100) {
     FILE* f = fopen(kStateTmp, "w");
@@ -269,46 +250,26 @@ static void writeState(const FuelRing& r1, const FuelRing& r10, const CdsData& c
             liveL100 >= 0.0 ? liveL100 : cds.avg1,
             cds.coolantC, cds.oilC,
             uds.connected ? (uds.regenActive ? "REGEN!" : "OK") : "--");
-    fprintf(f, "fuel_hdr_1=1 km avg: %.1f L | Live: %.1f | Cur: %.2f/1.0 km | Tank: %.0fL\n",
+    fprintf(f, "fuel_hdr_1=Avg: %.1f L | Live: %.1f L | Tank: %.0f L\n",
             avg1 >= 0.0 ? avg1 : cds.avg1,
             liveL100 >= 0.0 ? liveL100 : 0.0,
-            r1.curDistKm, cds.tankL);
-    fprintf(f, "fuel_hdr_10=10 km avg: %.1f L | Live: %.1f | Cur: %.1f/10 km | Range: %.0f km\n",
+            cds.tankL);
+    fprintf(f, "fuel_hdr_10=Avg: %.1f L | Live: %.1f L | Range: %.0f km\n",
             avg10 >= 0.0 ? avg10 : cds.avg1,
             liveL100 >= 0.0 ? liveL100 : 0.0,
-            r10.curDistKm, cds.rangeKm);
+            cds.rangeKm);
 
-    char line[96];
-    for (int i = 0; i < kMaxBars; ++i) {
-        formatBar(line, sizeof(line), i, 1.0, r1.bars[i]);
-        fprintf(f, "b1_%02d=%s\n", i, line);
-    }
-    for (int i = 0; i < kMaxBars; ++i) {
-        formatBar(line, sizeof(line), i, 10.0, r10.bars[i]);
-        fprintf(f, "b10_%02d=%s\n", i, line);
-    }
+    fprintf(f, "v1=");
+    for (int i = 0; i < kMaxBars; ++i) fprintf(f, "%s%.2f", i ? "," : "", r1.bars[i]);
+    fprintf(f, "\nv10=");
+    for (int i = 0; i < kMaxBars; ++i) fprintf(f, "%s%.2f", i ? "," : "", r10.bars[i]);
+    fprintf(f, "\n");
 
-    fprintf(f, "eng_temps=Coolant: %.0f C  |  Engine Oil: %.0f C  |  Ext: %.1f C\n",
-            cds.coolantC, cds.oilC, cds.extC);
-    if (uds.connected) {
-        double sootPct = (uds.sootG / 45.0) * 100.0;
-        if (sootPct > 100.0) sootPct = 100.0;
-        fprintf(f, "dpf_status=DPF Status: %s  (ZGW %s)\n",
-                uds.regenActive ? "REGEN ACTIVE!" : "Idle (Normal)", uds.zgwIp);
-        fprintf(f, "dpf_mass=DPF Soot: %.1f g (%.0f%%)  |  Ash: %.1f g\n",
-                uds.sootG, sootPct, uds.ashG);
-        fprintf(f, "dpf_temp=DPF Temp: %.0f C  |  Last Regen: %.0f km ago\n",
-                uds.dpfTempC, uds.lastRegenKm);
-        fprintf(f, "eng_press=Boost: %.2f bar  |  Rail: %.0f bar  |  Batt: %.1f V\n",
-                uds.boostBar, uds.railBar, uds.battV);
-        fprintf(f, "egs_oil=Gearbox Oil (ZF 8HP): %.0f C\n", uds.egsOilC);
-    } else {
-        fprintf(f, "dpf_status=DPF / DDE UDS: waiting for ZGW gateway (0x12)\n");
-        fprintf(f, "dpf_mass=DPF Soot: -- g  |  Ash: -- g\n");
-        fprintf(f, "dpf_temp=DPF Temp: -- C  |  Last Regen: -- km\n");
-        fprintf(f, "eng_press=Boost: -- bar  |  Rail: -- bar  |  Batt: -- V\n");
-        fprintf(f, "egs_oil=Gearbox Oil (ZF 8HP): -- C\n");
-    }
+    fprintf(f, "eng_raw=%.1f,%.1f,%.1f,%.1f,%d,%d,%.1f,%.1f,%.0f,%.0f,%.2f,%.0f,%.1f\n",
+            cds.coolantC, cds.oilC, cds.extC, uds.egsOilC,
+            uds.connected ? 1 : 0, uds.regenActive,
+            uds.sootG, uds.ashG, uds.dpfTempC, uds.lastRegenKm,
+            uds.boostBar, uds.railBar, uds.battV);
 
     fclose(f);
     chmod(kStateTmp, 0644);

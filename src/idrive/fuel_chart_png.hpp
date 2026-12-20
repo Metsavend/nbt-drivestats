@@ -1,0 +1,387 @@
+/* SPDX-License-Identifier: GPL-3.0-only
+ * fuel_chart_png.hpp - Zero-dependency BMW NBT iDrive PNG dashboard renderers:
+ *   1. renderFuelChartPng (560x220): Volvo-style 15-bar colored vertical fuel chart
+ *   2. renderEngineDpfPng (560x260): BMW-style visual Engine & DPF telemetry card with
+ *      DPF soot gauge, regen badge, and 4 color-coded temperature/pressure tiles.
+ */
+#ifndef NBT_DS_FUEL_CHART_PNG_HPP
+#define NBT_DS_FUEL_CHART_PNG_HPP
+
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+namespace ds_chart {
+
+static const int kMaxW = 560;
+static const int kMaxH = 260;
+
+/* Compact 3x5 uppercase + digit bitmap font */
+static uint8_t glyphRow(char c, int row) {
+    if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+    static const uint8_t kDig[10][5] = {
+        {7,5,5,5,7},{2,6,2,2,7},{7,1,7,4,7},{7,1,7,1,7},{5,5,7,1,1},
+        {7,4,7,1,7},{7,4,7,5,7},{7,1,2,2,2},{7,5,7,5,7},{7,5,7,1,7}
+    };
+    if (c >= '0' && c <= '9') return kDig[c - '0'][row];
+    static const uint8_t kAlpha[26][5] = {
+        {2,5,7,5,5}, /* A */ {6,5,6,5,6}, /* B */ {7,4,4,4,7}, /* C */ {6,5,5,5,6}, /* D */
+        {7,4,6,4,7}, /* E */ {7,4,6,4,4}, /* F */ {7,4,5,5,7}, /* G */ {5,5,7,5,5}, /* H */
+        {7,2,2,2,7}, /* I */ {1,1,1,5,7}, /* J */ {5,5,6,5,5}, /* K */ {4,4,4,4,7}, /* L */
+        {5,7,7,5,5}, /* M */ {5,7,7,7,5}, /* N */ {7,5,5,5,7}, /* O */ {7,5,7,4,4}, /* P */
+        {7,5,5,7,1}, /* Q */ {6,5,6,5,5}, /* R */ {7,4,7,1,7}, /* S */ {7,2,2,2,2}, /* T */
+        {5,5,5,5,7}, /* U */ {5,5,5,5,2}, /* V */ {5,5,7,7,5}, /* W */ {5,5,2,5,5}, /* X */
+        {5,5,2,2,2}, /* Y */ {7,1,2,4,7}  /* Z */
+    };
+    if (c >= 'A' && c <= 'Z') return kAlpha[c - 'A'][row];
+    switch (c) {
+        case '-': return (row == 2) ? 7 : 0;
+        case '.': return (row == 4) ? 2 : 0;
+        case ':': return (row == 1 || row == 3) ? 2 : 0;
+        case '/': return (row == 0) ? 1 : (row == 1 ? 1 : (row == 2 ? 2 : (row == 3 ? 4 : 4)));
+        case '%': return (row == 0) ? 5 : (row == 1 ? 1 : (row == 2 ? 2 : (row == 3 ? 4 : 5)));
+        case '!': return (row == 3) ? 0 : 2;
+        default: return 0;
+    }
+}
+
+static void putPx(uint8_t* rgb, int W, int H, int x, int y, uint8_t r, uint8_t g, uint8_t b) {
+    if (x < 0 || x >= W || y < 0 || y >= H) return;
+    int off = (y * W + x) * 3;
+    rgb[off] = r; rgb[off + 1] = g; rgb[off + 2] = b;
+}
+
+static void fillRect(uint8_t* rgb, int W, int H, int x, int y, int w, int h, uint8_t r, uint8_t g, uint8_t b) {
+    for (int j = y; j < y + h; ++j)
+        for (int i = x; i < x + w; ++i)
+            putPx(rgb, W, H, i, j, r, g, b);
+}
+
+static void drawBox(uint8_t* rgb, int W, int H, int x, int y, int w, int h,
+                    uint8_t fr, uint8_t fg, uint8_t fb, uint8_t br, uint8_t bg, uint8_t bb) {
+    fillRect(rgb, W, H, x, y, w, h, fr, fg, fb);
+    fillRect(rgb, W, H, x, y, w, 1, br, bg, bb);
+    fillRect(rgb, W, H, x, y + h - 1, w, 1, br, bg, bb);
+    fillRect(rgb, W, H, x, y, 1, h, br, bg, bb);
+    fillRect(rgb, W, H, x + w - 1, y, 1, h, br, bg, bb);
+}
+
+static void drawText(uint8_t* rgb, int W, int H, int x, int y, const char* s, int scale,
+                     uint8_t r, uint8_t g, uint8_t b) {
+    int cx = x;
+    while (*s) {
+        char ch = *s++;
+        if (ch != ' ') {
+            for (int row = 0; row < 5; ++row) {
+                uint8_t bits = glyphRow(ch, row);
+                for (int col = 0; col < 3; ++col) {
+                    if (bits & (4 >> col))
+                        fillRect(rgb, W, H, cx + col * scale, y + row * scale, scale, scale, r, g, b);
+                }
+            }
+        }
+        cx += 4 * scale;
+    }
+}
+
+/* Draw text rotated 90 degrees counter-clockwise (reads bottom-to-top) starting at (x, bottomY). */
+static void drawTextVert(uint8_t* rgb, int W, int H, int x, int bottomY, const char* s, int scale,
+                         uint8_t r, uint8_t g, uint8_t b) {
+    int cy = bottomY;
+    while (*s) {
+        char ch = *s++;
+        if (ch != ' ') {
+            for (int row = 0; row < 5; ++row) {
+                uint8_t bits = glyphRow(ch, row);
+                for (int col = 0; col < 3; ++col) {
+                    if (bits & (4 >> col)) {
+                        /* Rotate 90 deg CCW: col goes upward (-y), row goes right (+x) */
+                        fillRect(rgb, W, H, x + row * scale, cy - col * scale, scale, scale, r, g, b);
+                    }
+                }
+            }
+        }
+        cy -= 4 * scale;
+    }
+}
+
+static uint32_t crc32Update(uint32_t crc, const uint8_t* p, size_t n) {
+    static uint32_t tab[256];
+    static int init = 0;
+    if (!init) {
+        for (uint32_t i = 0; i < 256; ++i) {
+            uint32_t c = i;
+            for (int k = 0; k < 8; ++k) c = (c & 1) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+            tab[i] = c;
+        }
+        init = 1;
+    }
+    for (size_t i = 0; i < n; ++i) crc = tab[(crc ^ p[i]) & 0xFFu] ^ (crc >> 8);
+    return crc;
+}
+
+static void putBE32(uint8_t* p, uint32_t v) {
+    p[0] = (uint8_t)(v >> 24);
+    p[1] = (uint8_t)(v >> 16);
+    p[2] = (uint8_t)(v >> 8);
+    p[3] = (uint8_t)(v & 0xFF);
+}
+
+static size_t writeChunk(uint8_t* out, const char type[4], const uint8_t* data, uint32_t len) {
+    putBE32(out, len);
+    memcpy(out + 4, type, 4);
+    if (len > 0) memcpy(out + 8, data, len);
+    uint32_t crc = crc32Update(0xFFFFFFFFu, out + 4, 4 + len) ^ 0xFFFFFFFFu;
+    putBE32(out + 8 + len, crc);
+    return 12 + len;
+}
+
+static unsigned encodeRgbPng(const uint8_t* rgb, int W, int H, uint8_t* outPng) {
+    static const uint8_t kSig[8] = {137, 80, 78, 71, 13, 10, 26, 10};
+    size_t pos = 0;
+    memcpy(outPng + pos, kSig, 8); pos += 8;
+
+    uint8_t ihdr[13];
+    putBE32(ihdr + 0, (uint32_t)W);
+    putBE32(ihdr + 4, (uint32_t)H);
+    ihdr[8] = 8; ihdr[9] = 2; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;
+    pos += writeChunk(outPng + pos, "IHDR", ihdr, 13);
+
+    static uint8_t zbuf[kMaxH * (1 + kMaxW * 3) + 2048];
+    size_t zpos = 0;
+    zbuf[zpos++] = 0x78;
+    zbuf[zpos++] = 0x01;
+
+    uint32_t s1 = 1, s2 = 0;
+    const size_t rowBytes = (size_t)(1 + W * 3);
+    for (int y = 0; y < H; ++y) {
+        uint8_t isLast = (y == H - 1) ? 1 : 0;
+        uint16_t blen = (uint16_t)rowBytes;
+        uint16_t nlen = (uint16_t)(~blen);
+        zbuf[zpos++] = isLast;
+        zbuf[zpos++] = (uint8_t)(blen & 0xFF);
+        zbuf[zpos++] = (uint8_t)(blen >> 8);
+        zbuf[zpos++] = (uint8_t)(nlen & 0xFF);
+        zbuf[zpos++] = (uint8_t)(nlen >> 8);
+
+        zbuf[zpos++] = 0;
+        s2 = (s2 + s1) % 65521u;
+
+        const uint8_t* row = rgb + y * W * 3;
+        memcpy(zbuf + zpos, row, (size_t)(W * 3));
+        zpos += (size_t)(W * 3);
+        for (int i = 0; i < W * 3; ++i) {
+            s1 += row[i];
+            if (s1 >= 65521u) s1 -= 65521u;
+            s2 += s1;
+            if (s2 >= 65521u) s2 -= 65521u;
+        }
+    }
+    putBE32(zbuf + zpos, (s2 << 16) | s1);
+    zpos += 4;
+
+    pos += writeChunk(outPng + pos, "IDAT", zbuf, (uint32_t)zpos);
+    pos += writeChunk(outPng + pos, "IEND", NULL, 0);
+    return (unsigned)pos;
+}
+
+/* 1. Volvo-style 15-bar vertical Fuel History PNG (560x220) */
+static unsigned renderFuelChartPng(const double bars[15], bool is10km, uint8_t* outPng) {
+    static uint8_t rgb[kMaxW * kMaxH * 3];
+    const int W = 560, H = 220;
+    drawBox(rgb, W, H, 0, 0, W, H, 14, 16, 20, 62, 70, 82);
+
+    const int plotX = 48, plotY = 18, plotW = W - plotX - 18, plotH = 162;
+    const int baseY = plotY + plotH;
+    const double maxL = 15.0;
+
+    for (int lv = 0; lv <= 15; lv += 5) {
+        int gy = baseY - (int)((double)lv / maxL * plotH + 0.5);
+        fillRect(rgb, W, H, plotX, gy, plotW, 1, lv == 0 ? 120 : 42, lv == 0 ? 126 : 48, lv == 0 ? 138 : 58);
+        char lbl[8];
+        snprintf(lbl, sizeof(lbl), "%2d", lv);
+        drawText(rgb, W, H, 10, gy - 5, lbl, 2, 185, 195, 210);
+    }
+
+    double sum = 0.0;
+    int cnt = 0;
+    for (int i = 0; i < 15; ++i) if (bars[i] >= 0.0) { sum += bars[i]; ++cnt; }
+    double avg = cnt > 0 ? (sum / (double)cnt) : -1.0;
+
+    const int slotW = plotW / 15;
+    const int barW = slotW - 8;
+    for (int col = 0; col < 15; ++col) {
+        int idx = 14 - col;
+        double v = bars[idx];
+        int bx = plotX + col * slotW + 4;
+        fillRect(rgb, W, H, bx, plotY + 2, barW, plotH - 2, 22, 25, 32);
+
+        if (v >= 0.0) {
+            double clamped = v > maxL ? maxL : v;
+            int bh = (int)(clamped / maxL * plotH + 0.5);
+            if (bh < 3 && v > 0.05) bh = 3;
+            int by = baseY - bh;
+
+            uint8_t r, g, b;
+            if (v < 6.5)       { r = 46;  g = 204; b = 113; }
+            else if (v < 8.5)  { r = 245; g = 145; b = 35;  }
+            else               { r = 235; g = 72;  b = 58;  }
+
+            fillRect(rgb, W, H, bx, by, barW, bh, r, g, b);
+            fillRect(rgb, W, H, bx, by, barW, 3,
+                     (uint8_t)(r + (255 - r) / 3),
+                     (uint8_t)(g + (255 - g) / 3),
+                     (uint8_t)(b + (255 - b) / 3));
+
+            /* Vertical 90-deg exact value label ("6.2") centered above (or inside tall) bar */
+            char vl[8];
+            snprintf(vl, sizeof(vl), "%.1f", v);
+            int textH = (int)strlen(vl) * 8;
+            int tx = bx + (barW - 10) / 2;
+            if (by - plotY >= textH + 6) {
+                drawTextVert(rgb, W, H, tx, by - 5, vl, 2, 235, 240, 248);
+            } else {
+                drawTextVert(rgb, W, H, tx, by + textH + 4, vl, 2, 16, 18, 22);
+            }
+        }
+
+        if (col == 0 || col == 7 || col == 14) {
+            int dist = (idx + 1) * (is10km ? 10 : 1);
+            char xl[12];
+            snprintf(xl, sizeof(xl), "-%d", dist);
+            drawText(rgb, W, H, bx - 2, baseY + 10, xl, 2, 195, 205, 220);
+        }
+    }
+
+    if (avg > 0.0 && avg <= maxL) {
+        int ay = baseY - (int)(avg / maxL * plotH + 0.5);
+        for (int x = plotX; x < plotX + plotW; x += 10)
+            fillRect(rgb, W, H, x, ay, 6, 2, 95, 225, 255);
+    }
+
+    return encodeRgbPng(rgb, W, H, outPng);
+}
+
+struct EngineDashData {
+    double coolantC;
+    double oilC;
+    double extC;
+    double egsOilC;
+    bool udsOk;
+    int regenActive;
+    double sootG;
+    double ashG;
+    double dpfTempC;
+    double lastRegenKm;
+    double boostBar;
+    double railBar;
+    double battV;
+};
+
+/* 2. Visual BMW-style Engine & DPF Telemetry Card PNG (560x260) */
+static unsigned renderEngineDpfPng(const EngineDashData& d, uint8_t* outPng) {
+    static uint8_t rgb[kMaxW * kMaxH * 3];
+    const int W = 560, H = 260;
+    drawBox(rgb, W, H, 0, 0, W, H, 12, 14, 18, 62, 70, 82);
+
+    /* Top Card: DPF Health & Regeneration */
+    drawBox(rgb, W, H, 12, 12, 536, 98, 22, 26, 34, 72, 82, 98);
+    /* DPF icon (exhaust filter dots) */
+    drawBox(rgb, W, H, 24, 24, 28, 18, 35, 42, 54, 235, 130, 40);
+    for (int gy = 28; gy <= 38; gy += 5)
+        for (int gx = 29; gx <= 47; gx += 6)
+            fillRect(rgb, W, H, gx, gy, 2, 2, 245, 165, 65);
+
+    drawText(rgb, W, H, 62, 26, "DPF FILTER", 2, 235, 240, 248);
+
+    /* Status badge (top right) */
+    if (!d.udsOk) {
+        drawBox(rgb, W, H, 376, 22, 158, 24, 50, 54, 64, 110, 118, 132);
+        drawText(rgb, W, H, 392, 29, "UDS WAITING", 2, 200, 208, 220);
+    } else if (d.regenActive) {
+        drawBox(rgb, W, H, 366, 22, 168, 24, 185, 38, 28, 255, 100, 80);
+        drawText(rgb, W, H, 378, 29, "REGEN ACTIVE!", 2, 255, 255, 255);
+    } else {
+        drawBox(rgb, W, H, 404, 22, 130, 24, 28, 115, 62, 72, 215, 125);
+        drawText(rgb, W, H, 422, 29, "DPF IDLE", 2, 235, 255, 240);
+    }
+
+    /* DPF Soot progress bar */
+    double pct = d.udsOk ? (d.sootG / 45.0 * 100.0) : 0.0;
+    if (pct < 0.0) pct = 0.0;
+    if (pct > 100.0) pct = 100.0;
+    drawBox(rgb, W, H, 24, 54, 510, 16, 14, 16, 22, 65, 74, 88);
+    int fw = (int)(pct / 100.0 * 506.0 + 0.5);
+    if (fw > 0) {
+        uint8_t r = pct < 55.0 ? 46 : (pct < 80.0 ? 245 : 235);
+        uint8_t g = pct < 55.0 ? 204 : (pct < 80.0 ? 150 : 65);
+        uint8_t b = pct < 55.0 ? 113 : (pct < 80.0 ? 35 : 55);
+        fillRect(rgb, W, H, 26, 56, fw, 12, r, g, b);
+    }
+
+    char buf[64];
+    if (d.udsOk) {
+        snprintf(buf, sizeof(buf), "SOOT %.1FG %.0F%%", d.sootG, pct);
+        drawText(rgb, W, H, 24, 82, buf, 2, 235, 242, 250);
+        snprintf(buf, sizeof(buf), "ASH %.1FG", d.ashG);
+        drawText(rgb, W, H, 198, 82, buf, 2, 185, 195, 210);
+        snprintf(buf, sizeof(buf), "TEMP %.0FC", d.dpfTempC);
+        drawText(rgb, W, H, 314, 82, buf, 2, 245, 175, 75);
+        snprintf(buf, sizeof(buf), "%.0FKM", d.lastRegenKm);
+        drawText(rgb, W, H, 452, 82, buf, 2, 130, 210, 255);
+    } else {
+        drawText(rgb, W, H, 24, 82, "WAITING FOR ZGW / DDE 0X12", 2, 165, 175, 190);
+    }
+
+    /* Bottom 2x2 Telemetry Tiles */
+    /* Tile 1: Coolant */
+    drawBox(rgb, W, H, 12, 122, 172, 60, 22, 26, 34, 65, 74, 88);
+    fillRect(rgb, W, H, 22, 134, 6, 34, d.coolantC < 60 ? 60 : (d.coolantC > 100 ? 235 : 46),
+             d.coolantC < 60 ? 160 : (d.coolantC > 100 ? 65 : 204),
+             d.coolantC < 60 ? 255 : (d.coolantC > 100 ? 55 : 113));
+    drawText(rgb, W, H, 38, 132, "COOLANT", 2, 165, 175, 190);
+    snprintf(buf, sizeof(buf), "%.0F C", d.coolantC);
+    drawText(rgb, W, H, 38, 154, buf, 3, 245, 248, 252);
+
+    /* Tile 2: Engine Oil */
+    drawBox(rgb, W, H, 194, 122, 172, 60, 22, 26, 34, 65, 74, 88);
+    fillRect(rgb, W, H, 204, 134, 6, 34, d.oilC < 70 ? 60 : (d.oilC > 118 ? 235 : 245),
+             d.oilC < 70 ? 160 : (d.oilC > 118 ? 65 : 165),
+             d.oilC < 70 ? 255 : (d.oilC > 118 ? 55 : 45));
+    drawText(rgb, W, H, 220, 132, "ENGINE OIL", 2, 165, 175, 190);
+    snprintf(buf, sizeof(buf), "%.0F C", d.oilC);
+    drawText(rgb, W, H, 220, 154, buf, 3, 245, 248, 252);
+
+    /* Tile 3: ZF 8HP Gearbox Oil */
+    drawBox(rgb, W, H, 376, 122, 172, 60, 22, 26, 34, 65, 74, 88);
+    fillRect(rgb, W, H, 386, 134, 6, 34, 90, 210, 255);
+    drawText(rgb, W, H, 402, 132, "ZF 8HP OIL", 2, 165, 175, 190);
+    if (d.udsOk) snprintf(buf, sizeof(buf), "%.0F C", d.egsOilC);
+    else snprintf(buf, sizeof(buf), "-- C");
+    drawText(rgb, W, H, 402, 154, buf, 3, 245, 248, 252);
+
+    /* Bottom Strip: Boost / Rail / Battery / Exterior */
+    drawBox(rgb, W, H, 12, 192, 536, 56, 22, 26, 34, 65, 74, 88);
+    drawText(rgb, W, H, 26, 202, "BOOST", 2, 155, 165, 180);
+    drawText(rgb, W, H, 168, 202, "RAIL", 2, 155, 165, 180);
+    drawText(rgb, W, H, 310, 202, "BATTERY", 2, 155, 165, 180);
+    drawText(rgb, W, H, 444, 202, "EXT", 2, 155, 165, 180);
+
+    if (d.udsOk) snprintf(buf, sizeof(buf), "%.2F BAR", d.boostBar); else snprintf(buf, sizeof(buf), "--");
+    drawText(rgb, W, H, 26, 224, buf, 2, 100, 225, 255);
+
+    if (d.udsOk) snprintf(buf, sizeof(buf), "%.0F BAR", d.railBar); else snprintf(buf, sizeof(buf), "--");
+    drawText(rgb, W, H, 168, 224, buf, 2, 245, 175, 65);
+
+    if (d.udsOk) snprintf(buf, sizeof(buf), "%.1F V", d.battV); else snprintf(buf, sizeof(buf), "--");
+    drawText(rgb, W, H, 310, 224, buf, 2, 95, 225, 135);
+
+    snprintf(buf, sizeof(buf), "%.1F C", d.extC);
+    drawText(rgb, W, H, 444, 224, buf, 2, 225, 232, 240);
+
+    return encodeRgbPng(rgb, W, H, outPng);
+}
+
+} // namespace ds_chart
+
+#endif
