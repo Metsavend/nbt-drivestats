@@ -205,18 +205,24 @@ static void parseBarsCsv(const char* s, double out[15]) {
 static uint8_t g_pngBuf[480000];
 static char g_lastChartKey[256] = "";
 static char g_lastEngKey[256] = "";
+static char g_lastPerfKey[256] = "";
+static char g_lastSportKey[256] = "";
 
-static void parseEngRaw(const char* s, ds_chart::EngineDashData& d) {
-    memset(&d, 0, sizeof(d));
-    double vals[13];
-    for (int i = 0; i < 13; ++i) vals[i] = 0.0;
+static void parseCsvDoubles(const char* s, double* vals, int count) {
+    for (int i = 0; i < count; ++i) vals[i] = 0.0;
     const char* p = s;
-    for (int i = 0; i < 13 && p && *p; ++i) {
+    for (int i = 0; i < count && p && *p; ++i) {
         char* end = NULL;
         vals[i] = strtod(p, &end);
         if (end == p) break;
         p = (*end == ',') ? (end + 1) : end;
     }
+}
+
+static void parseEngRaw(const char* s, ds_chart::EngineDashData& d) {
+    memset(&d, 0, sizeof(d));
+    double vals[13];
+    parseCsvDoubles(s, vals, 13);
     d.coolantC = vals[0];
     d.oilC = vals[1];
     d.extC = vals[2];
@@ -230,6 +236,34 @@ static void parseEngRaw(const char* s, ds_chart::EngineDashData& d) {
     d.boostBar = vals[10];
     d.railBar = vals[11];
     d.battV = vals[12];
+}
+
+static void parsePerfRaw(const char* s, ds_chart::PerfDashData& d) {
+    memset(&d, 0, sizeof(d));
+    double vals[9];
+    parseCsvDoubles(s, vals, 9);
+    d.speedKmh = vals[0];
+    d.state = (int)(vals[1] + 0.5);
+    d.curSec = vals[2];
+    d.last0_60 = vals[3];
+    d.last0_100 = vals[4];
+    d.last80_120 = vals[5];
+    d.best0_60 = vals[6];
+    d.best0_100 = vals[7];
+    d.best80_120 = vals[8];
+}
+
+static void parseSportRaw(const char* s, ds_chart::SportDashData& d) {
+    memset(&d, 0, sizeof(d));
+    double vals[7];
+    parseCsvDoubles(s, vals, 7);
+    d.boostBar = vals[0];
+    d.oilC = vals[1];
+    d.coolantC = vals[2];
+    d.speedKmh = vals[3];
+    d.gLong = vals[4];
+    d.maxG = vals[5];
+    d.liveL100 = vals[6];
 }
 
 static void refreshModels(bool forceChart = false) {
@@ -274,6 +308,26 @@ static void refreshModels(bool forceChart = false) {
                 g_app->updateModel(310u, img);
             }
         }
+        else if (strncmp(line, "perf_raw=", 9) == 0) {
+            if (forceChart || strcmp(line + 9, g_lastPerfKey) != 0) {
+                snprintf(g_lastPerfKey, sizeof(g_lastPerfKey), "%s", line + 9);
+                ds_chart::PerfDashData pd;
+                parsePerfRaw(line + 9, pd);
+                unsigned pngLen = ds_chart::renderPerfTimerPng(pd, g_pngBuf);
+                bmw::Image img(g_pngBuf, pngLen);
+                g_app->updateModel(410u, img);
+            }
+        }
+        else if (strncmp(line, "sport_raw=", 10) == 0) {
+            if (forceChart || strcmp(line + 10, g_lastSportKey) != 0) {
+                snprintf(g_lastSportKey, sizeof(g_lastSportKey), "%s", line + 10);
+                ds_chart::SportDashData sd;
+                parseSportRaw(line + 10, sd);
+                unsigned pngLen = ds_chart::renderSportTurboPng(sd, g_pngBuf);
+                bmw::Image img(g_pngBuf, pngLen);
+                g_app->updateModel(510u, img);
+            }
+        }
     }
     fclose(f);
 }
@@ -291,6 +345,11 @@ static bool onResetHistory(void*, const bmw::Parcel&) {
 
 static bool onRefreshUds(void*, const bmw::Parcel&) {
     sendCmd("poll");
+    return true;
+}
+
+static bool onResetPerf(void*, const bmw::Parcel&) {
+    sendCmd("reset_perf");
     return true;
 }
 
@@ -371,9 +430,11 @@ static void* createApp(void* disp, const char* name, const void* b1, const void*
     bmw::ActionDelegate dToggle = {&g_cds, onToggleInterval};
     bmw::ActionDelegate dReset  = {&g_cds, onResetHistory};
     bmw::ActionDelegate dUds    = {&g_cds, onRefreshUds};
+    bmw::ActionDelegate dPerf   = {&g_cds, onResetPerf};
     g_app->addHandler(21u, dToggle);
     g_app->addHandler(22u, dReset);
     g_app->addHandler(31u, dUds);
+    g_app->addHandler(41u, dPerf);
 
     g_app->start();
     launchBootScript();

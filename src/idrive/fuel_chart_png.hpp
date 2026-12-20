@@ -382,6 +382,164 @@ static unsigned renderEngineDpfPng(const EngineDashData& d, uint8_t* outPng) {
     return encodeRgbPng(rgb, W, H, outPng);
 }
 
+struct PerfDashData {
+    double speedKmh;
+    int state;       /* 0 = READY (wait 0 km/h), 1 = ARMED (at 0 km/h), 2 = RUNNING, 3 = FINISHED */
+    double curSec;
+    double last0_60;
+    double last0_100;
+    double last80_120;
+    double best0_60;
+    double best0_100;
+    double best80_120;
+};
+
+/* 3. Performance Acceleration Timer PNG (560x260): live digital speed + 0-60 / 0-100 / 80-120 table */
+static unsigned renderPerfTimerPng(const PerfDashData& p, uint8_t* outPng) {
+    static uint8_t rgb[kMaxW * kMaxH * 3];
+    const int W = 560, H = 260;
+    drawBox(rgb, W, H, 0, 0, W, H, 12, 14, 18, 62, 70, 82);
+
+    /* Left large digital speed & live timer card */
+    drawBox(rgb, W, H, 12, 12, 230, 236, 20, 24, 32, 72, 82, 98);
+    drawText(rgb, W, H, 26, 24, "SPEED KM/H", 2, 160, 172, 188);
+
+    char buf[48];
+    snprintf(buf, sizeof(buf), "%3.0F", p.speedKmh);
+    drawText(rgb, W, H, 30, 56, buf, 7, 250, 252, 255);
+
+    /* Status badge */
+    const char* stTxt = "STOP TO ARM";
+    uint8_t sr = 60, sg = 68, sb = 82;
+    if (p.state == 1)      { stTxt = "ARMED - GO!"; sr = 35;  sg = 145; sb = 75;  }
+    else if (p.state == 2) { stTxt = "TIMING...";   sr = 225; sg = 115; sb = 25;  }
+    else if (p.state == 3) { stTxt = "RUN DONE!";   sr = 35;  sg = 125; sb = 185; }
+    drawBox(rgb, W, H, 26, 134, 202, 28, sr, sg, sb, 210, 220, 235);
+    drawText(rgb, W, H, 40, 143, stTxt, 2, 255, 255, 255);
+
+    /* Live stopwatch */
+    drawText(rgb, W, H, 26, 178, "ELAPSED", 2, 155, 165, 180);
+    snprintf(buf, sizeof(buf), "%5.2F S", p.curSec);
+    drawText(rgb, W, H, 26, 202, buf, 4, 245, 175, 55);
+
+    /* Right table: Last vs Best times */
+    drawBox(rgb, W, H, 254, 12, 294, 236, 20, 24, 32, 72, 82, 98);
+    drawText(rgb, W, H, 268, 24, "SPRINT", 2, 160, 172, 188);
+    drawText(rgb, W, H, 372, 24, "LAST", 2, 160, 172, 188);
+    drawText(rgb, W, H, 464, 24, "BEST", 2, 95, 225, 135);
+    fillRect(rgb, W, H, 264, 44, 274, 1, 60, 68, 82);
+
+    struct Row { const char* label; double last; double best; };
+    Row rows[3] = {
+        {"0-60",   p.last0_60,   p.best0_60},
+        {"0-100",  p.last0_100,  p.best0_100},
+        {"80-120", p.last80_120, p.best80_120},
+    };
+    for (int i = 0; i < 3; ++i) {
+        int ry = 64 + i * 62;
+        drawBox(rgb, W, H, 264, ry - 8, 274, 48, 26, 31, 42, 52, 60, 74);
+        drawText(rgb, W, H, 274, ry + 8, rows[i].label, 2, 235, 242, 250);
+        if (rows[i].last > 0.0) snprintf(buf, sizeof(buf), "%.2FS", rows[i].last);
+        else snprintf(buf, sizeof(buf), "--.-");
+        drawText(rgb, W, H, 372, ry + 8, buf, 2, 245, 185, 70);
+        if (rows[i].best > 0.0) snprintf(buf, sizeof(buf), "%.2FS", rows[i].best);
+        else snprintf(buf, sizeof(buf), "--.-");
+        drawText(rgb, W, H, 464, ry + 8, buf, 2, 95, 235, 145);
+    }
+
+    return encodeRgbPng(rgb, W, H, outPng);
+}
+
+struct SportDashData {
+    double boostBar;
+    double oilC;
+    double coolantC;
+    double speedKmh;
+    double gLong;     /* longitudinal G (+accel, -brake) */
+    double maxG;      /* peak G this drive */
+    double liveL100;
+};
+
+static void drawCircleRing(uint8_t* rgb, int W, int H, int cx, int cy, int rad, uint8_t r, uint8_t g, uint8_t b) {
+    for (int y = -rad; y <= rad; ++y) {
+        for (int x = -rad; x <= rad; ++x) {
+            int d2 = x * x + y * y;
+            if (d2 >= (rad - 1) * (rad - 1) && d2 <= rad * rad)
+                putPx(rgb, W, H, cx + x, cy + y, r, g, b);
+        }
+    }
+}
+
+/* 4. Sport & Turbo M-Style PNG (560x260): Large Boost Bar + Oil/Coolant + G-Force Ball */
+static unsigned renderSportTurboPng(const SportDashData& s, uint8_t* outPng) {
+    static uint8_t rgb[kMaxW * kMaxH * 3];
+    const int W = 560, H = 260;
+    drawBox(rgb, W, H, 0, 0, W, H, 12, 14, 18, 62, 70, 82);
+
+    /* BMW M tri-color accent stripe at top */
+    fillRect(rgb, W, H, 2, 2, 185, 4, 42, 158, 228);
+    fillRect(rgb, W, H, 187, 2, 185, 4, 24, 56, 150);
+    fillRect(rgb, W, H, 372, 2, 186, 4, 224, 42, 42);
+
+    /* Left: Large Boost Gauge Card */
+    drawBox(rgb, W, H, 12, 16, 316, 132, 20, 24, 32, 72, 82, 98);
+    drawText(rgb, W, H, 26, 28, "TURBO BOOST", 2, 165, 178, 195);
+    char buf[48];
+    snprintf(buf, sizeof(buf), "%.2F BAR", s.boostBar);
+    drawText(rgb, W, H, 26, 56, buf, 4, 100, 225, 255);
+
+    /* Segmented 20-block boost bar (0.0 .. 2.5 bar) */
+    double bPct = s.boostBar / 2.5;
+    if (bPct < 0.0) bPct = 0.0;
+    if (bPct > 1.0) bPct = 1.0;
+    int lit = (int)(bPct * 20.0 + 0.5);
+    for (int i = 0; i < 20; ++i) {
+        int bx = 26 + i * 14;
+        uint8_t r = 34, g = 40, b = 52;
+        if (i < lit) {
+            if (i < 11)      { r = 46;  g = 204; b = 113; }
+            else if (i < 16) { r = 245; g = 155; b = 35;  }
+            else             { r = 235; g = 60;  b = 50;  }
+        }
+        fillRect(rgb, W, H, bx, 104, 11, 28, r, g, b);
+    }
+
+    /* Bottom-Left: Oil / Coolant / Live Fuel strip */
+    drawBox(rgb, W, H, 12, 158, 316, 90, 20, 24, 32, 72, 82, 98);
+    drawText(rgb, W, H, 26, 170, "OIL", 2, 155, 165, 180);
+    drawText(rgb, W, H, 128, 170, "COOLANT", 2, 155, 165, 180);
+    drawText(rgb, W, H, 242, 170, "FUEL", 2, 155, 165, 180);
+    snprintf(buf, sizeof(buf), "%.0FC", s.oilC);
+    drawText(rgb, W, H, 26, 198, buf, 3, 245, 175, 55);
+    snprintf(buf, sizeof(buf), "%.0FC", s.coolantC);
+    drawText(rgb, W, H, 128, 198, buf, 3, 95, 225, 135);
+    snprintf(buf, sizeof(buf), "%.1F", s.liveL100);
+    drawText(rgb, W, H, 242, 198, buf, 3, 235, 242, 250);
+
+    /* Right: Longitudinal G-Meter Target */
+    drawBox(rgb, W, H, 340, 16, 208, 232, 20, 24, 32, 72, 82, 98);
+    drawText(rgb, W, H, 378, 28, "G-METER", 2, 165, 178, 195);
+
+    const int cx = 444, cy = 128;
+    drawCircleRing(rgb, W, H, cx, cy, 64, 72, 82, 98);
+    drawCircleRing(rgb, W, H, cx, cy, 34, 48, 56, 70);
+    fillRect(rgb, W, H, cx - 64, cy, 129, 1, 52, 60, 74);
+    fillRect(rgb, W, H, cx, cy - 64, 1, 129, 52, 60, 74);
+
+    /* G-force ball (clamped to +-1.0 G) */
+    double gClamped = s.gLong;
+    if (gClamped > 1.0) gClamped = 1.0;
+    if (gClamped < -1.0) gClamped = -1.0;
+    int by = cy - (int)(gClamped * 56.0);
+    fillRect(rgb, W, H, cx - 7, by - 7, 15, 15, 255, 110, 35);
+    fillRect(rgb, W, H, cx - 4, by - 4, 9, 9, 255, 210, 140);
+
+    snprintf(buf, sizeof(buf), "%+.2FG  MAX %.2FG", s.gLong, s.maxG);
+    drawText(rgb, W, H, 354, 216, buf, 2, 235, 242, 250);
+
+    return encodeRgbPng(rgb, W, H, outPng);
+}
+
 } // namespace ds_chart
 
 #endif

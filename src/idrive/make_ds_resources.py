@@ -19,10 +19,15 @@ def build_resources(out_dir):
         100: "Drive Stats",
         101: "Fuel History (1 km / 10 km)",
         102: "Engine & DPF (N47 / N57)",
+        104: "Performance Timer (0-100)",
+        105: "Sport & Turbo (Boost / G)",
         200: "Fuel History",
         203: "Reset Current History",
         300: "Engine & DPF",
         307: "Refresh UDS Now",
+        400: "Performance Timer",
+        401: "Reset Best Times",
+        500: "Sport & Turbo",
     }
     languages = ["de", "en-UK", "en-US", "es-US", "es-ES", "fr-FR", "fr-CA", "it", "pt", "ru"]
     with zipfile.ZipFile(out / "NbtDriveStats_ALL_Texts.zip", "w", zipfile.ZIP_DEFLATED) as zf:

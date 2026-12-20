@@ -26,6 +26,7 @@ static const char* kCmdFile = "/fs/ram3/nbt-ds-cmd";
 static const char* kStateFile = "/fs/ram3/nbt-ds-state.txt";
 static const char* kStateTmp = "/fs/ram3/nbt-ds-state.tmp";
 static const char* kHistFile = "/var/opt/hmi/data/rw/NbtDriveStatsRT/fuel_history.dat";
+static const char* kPerfFile = "/var/opt/hmi/data/rw/NbtDriveStatsRT/perf_best.dat";
 
 static const int kMaxBars = 15;
 static volatile sig_atomic_t g_stop = 0;
@@ -239,8 +240,92 @@ static void pollUds(UdsData& u) {
     u.connected = any;
 }
 
+struct PerfState {
+    int state;        /* 0=wait0, 1=armed, 2=running, 3=done */
+    long long t0;
+    long long t80;
+    bool got60;
+    bool running80;
+    double curSec;
+    double last0_60, last0_100, last80_120;
+    double best0_60, best0_100, best80_120;
+    double prevSpeed;
+    double gLong;
+    double maxG;
+};
+
+static void loadPerfBest(PerfState& p) {
+    FILE* f = fopen(kPerfFile, "r");
+    if (!f) return;
+    if (fscanf(f, "%lf %lf %lf", &p.best0_60, &p.best0_100, &p.best80_120) != 3) {
+        p.best0_60 = p.best0_100 = p.best80_120 = 0.0;
+    }
+    fclose(f);
+}
+
+static void savePerfBest(const PerfState& p) {
+    char tmp[160];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", kPerfFile);
+    FILE* f = fopen(tmp, "w");
+    if (!f) return;
+    fprintf(f, "%.3f %.3f %.3f\n", p.best0_60, p.best0_100, p.best80_120);
+    fclose(f);
+    rename(tmp, kPerfFile);
+}
+
+static void updatePerf(PerfState& p, double speedKmh, double dtSec, long long now) {
+    /* Longitudinal G = (dv_m_s / dt) / 9.80665 */
+    double dvMs = (speedKmh - p.prevSpeed) / 3.6;
+    p.prevSpeed = speedKmh;
+    double g = (dtSec > 0.05) ? (dvMs / dtSec / 9.80665) : 0.0;
+    p.gLong = p.gLong * 0.5 + g * 0.5;
+    double ag = fabs(p.gLong);
+    if (ag > p.maxG && ag < 2.5) p.maxG = ag;
+
+    /* 0-60 / 0-100 state machine */
+    if (speedKmh < 0.8) {
+        p.state = 1; /* ARMED */
+        p.curSec = 0.0;
+        p.got60 = false;
+    } else if (p.state == 1 && speedKmh >= 1.5) {
+        p.state = 2; /* RUNNING */
+        p.t0 = now;
+        p.curSec = 0.0;
+        p.got60 = false;
+    } else if (p.state == 2) {
+        p.curSec = (double)(now - p.t0) / 1000.0;
+        if (!p.got60 && speedKmh >= 60.0) {
+            p.got60 = true;
+            p.last0_60 = p.curSec;
+            if (p.best0_60 <= 0.0 || p.curSec < p.best0_60) { p.best0_60 = p.curSec; savePerfBest(p); }
+        }
+        if (speedKmh >= 100.0) {
+            p.last0_100 = p.curSec;
+            if (p.best0_100 <= 0.0 || p.curSec < p.best0_100) { p.best0_100 = p.curSec; savePerfBest(p); }
+            p.state = 3; /* DONE */
+        } else if (p.curSec > 35.0) {
+            p.state = 0;
+        }
+    }
+
+    /* Independent 80-120 rolling sprint */
+    if (speedKmh < 78.0) {
+        p.running80 = false;
+    } else if (!p.running80 && speedKmh >= 80.0 && speedKmh < 86.0) {
+        p.running80 = true;
+        p.t80 = now;
+    } else if (p.running80 && speedKmh >= 120.0) {
+        double dt = (double)(now - p.t80) / 1000.0;
+        p.running80 = false;
+        if (dt > 1.0 && dt < 30.0) {
+            p.last80_120 = dt;
+            if (p.best80_120 <= 0.0 || dt < p.best80_120) { p.best80_120 = dt; savePerfBest(p); }
+        }
+    }
+}
+
 static void writeState(const FuelRing& r1, const FuelRing& r10, const CdsData& cds,
-                       const UdsData& uds, double liveL100) {
+                       const UdsData& uds, const PerfState& perf, double liveL100) {
     FILE* f = fopen(kStateTmp, "w");
     if (!f) return;
 
@@ -270,6 +355,13 @@ static void writeState(const FuelRing& r1, const FuelRing& r10, const CdsData& c
             uds.connected ? 1 : 0, uds.regenActive,
             uds.sootG, uds.ashG, uds.dpfTempC, uds.lastRegenKm,
             uds.boostBar, uds.railBar, uds.battV);
+    fprintf(f, "perf_raw=%.1f,%d,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f\n",
+            cds.speedKmh, perf.state, perf.curSec,
+            perf.last0_60, perf.last0_100, perf.last80_120,
+            perf.best0_60, perf.best0_100, perf.best80_120);
+    fprintf(f, "sport_raw=%.2f,%.1f,%.1f,%.1f,%.2f,%.2f,%.1f\n",
+            uds.boostBar, cds.oilC, cds.coolantC, cds.speedKmh,
+            perf.gLong, perf.maxG, liveL100 >= 0.0 ? liveL100 : cds.avg1);
 
     fclose(f);
     chmod(kStateTmp, 0644);
@@ -290,6 +382,9 @@ int main() {
     memset(&cds, 0, sizeof(cds));
     UdsData uds;
     memset(&uds, 0, sizeof(uds));
+    PerfState perf;
+    memset(&perf, 0, sizeof(perf));
+    loadPerfBest(perf);
 
     long long lastTick = nowMs();
     long long nextUds = lastTick + 3000LL;
@@ -315,10 +410,17 @@ int main() {
             unlink(kCmdFile);
             if (strncmp(cmd, "reset10", 7) == 0) { ringInit(r10, 10.0); saveHistory(r1, r10); }
             else if (strncmp(cmd, "reset1", 6) == 0) { ringInit(r1, 1.0); saveHistory(r1, r10); }
+            else if (strncmp(cmd, "reset_perf", 10) == 0) {
+                perf.last0_60 = perf.last0_100 = perf.last80_120 = 0.0;
+                perf.best0_60 = perf.best0_100 = perf.best80_120 = 0.0;
+                perf.maxG = 0.0;
+                savePerfBest(perf);
+            }
             else if (strncmp(cmd, "poll", 4) == 0) { nextUds = now; }
         }
 
         if (readCds(cds)) {
+            updatePerf(perf, cds.speedKmh, dtSec, now);
             double distKm = (cds.speedKmh * dtSec) / 3600.0;
             double fuelMl = 0.0;
             if (cds.haveCons) {
@@ -344,7 +446,7 @@ int main() {
             nextUds = now + (uds.connected ? 5000LL : 15000LL);
         }
 
-        writeState(r1, r10, cds, uds, liveL100);
+        writeState(r1, r10, cds, uds, perf, liveL100);
     }
 
     saveHistory(r1, r10);

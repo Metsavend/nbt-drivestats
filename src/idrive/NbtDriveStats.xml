@@ -6,15 +6,20 @@
       <hmiAction id="2" target="10"/>
       <hmiAction id="11" target="20"/>
       <hmiAction id="12" target="30"/>
+      <hmiAction id="13" target="40"/>
+      <hmiAction id="14" target="50"/>
       <raAction id="21"/>
       <raAction id="22"/>
       <raAction id="31"/>
+      <raAction id="41"/>
     </actions>
     <models>
       <textIdModel id="3" textId="3" preinst="false"/>
       <textIdModel id="100" textId="100" preinst="false"/>
       <textIdModel id="101" textId="101" preinst="false"/>
       <textIdModel id="102" textId="102" preinst="false"/>
+      <textIdModel id="104" textId="104" preinst="false"/>
+      <textIdModel id="105" textId="105" preinst="false"/>
       <raDataModel id="103"/>
 
       <textIdModel id="200" textId="200" preinst="false"/>
@@ -26,14 +31,23 @@
       <textIdModel id="300" textId="300" preinst="false"/>
       <raImageModel id="310"/>
       <textIdModel id="307" textId="307" preinst="false"/>
+
+      <textIdModel id="400" textId="400" preinst="false"/>
+      <raImageModel id="410"/>
+      <textIdModel id="401" textId="401" preinst="false"/>
+
+      <textIdModel id="500" textId="500" preinst="false"/>
+      <raImageModel id="510"/>
     </models>
     <hmiStates>
       <!-- Main Hub (page 10) -->
       <hmiState id="10" textModel="100" text="Drive Stats">
         <components>
-          <label id="110" model="103" text=""><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="110" model="103" text=""><properties><property id="1" value="true"/><property id="2" value="false"/></properties></label>
           <button id="111" action="11" model="101" text="Fuel History (1 km / 10 km)"/>
           <button id="112" action="12" model="102" text="Engine &amp; DPF (N47 / N57)"/>
+          <button id="113" action="13" model="104" text="Performance Timer (0-100)"/>
+          <button id="114" action="14" model="105" text="Sport &amp; Turbo (Boost / G)"/>
         </components>
       </hmiState>
 
@@ -66,6 +80,35 @@
             </properties>
           </image>
           <button id="316" action="31" model="307" text="Refresh UDS Now"/>
+        </components>
+      </hmiState>
+
+      <!-- Performance Timer (page 40): 0-60, 0-100, 80-120 km/h -->
+      <hmiState id="40" parentId="10" textModel="400" text="Performance Timer">
+        <components>
+          <image id="420" model="410">
+            <properties>
+              <property id="1" value="true"/>
+              <property id="2" value="false"/>
+              <property id="9" value="560"/>
+              <property id="10" value="260"/>
+            </properties>
+          </image>
+          <button id="416" action="41" model="401" text="Reset Best Times"/>
+        </components>
+      </hmiState>
+
+      <!-- Sport & Turbo (page 50): M-Style Boost + Oil + G-Meter -->
+      <hmiState id="50" parentId="10" textModel="500" text="Sport &amp; Turbo">
+        <components>
+          <image id="520" model="510">
+            <properties>
+              <property id="1" value="true"/>
+              <property id="2" value="false"/>
+              <property id="9" value="560"/>
+              <property id="10" value="260"/>
+            </properties>
+          </image>
         </components>
       </hmiState>
     </hmiStates>
