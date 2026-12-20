@@ -1,0 +1,11 @@
+build/
+local/
+installer/build/
+installer/dist/
+installer/payload/
+__pycache__/
+*.pyc
+*.o
+*.a
+*.log
+password.txt

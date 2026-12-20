@@ -1,0 +1,98 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<pluginApps>
+  <pluginApp applicationType="VehicleInfo" applicationWeight="210" text="DriveStats">
+    <entryButton id="1" action="2" model="3"/>
+    <actions>
+      <hmiAction id="2" target="10"/>
+      <hmiAction id="11" target="20"/>
+      <hmiAction id="12" target="30"/>
+      <raAction id="21"/>
+      <raAction id="22"/>
+      <raAction id="31"/>
+    </actions>
+    <models>
+      <textIdModel id="3" text="DriveStats"/>
+      <textIdModel id="100" text="DriveStats"/>
+      <textIdModel id="101" text="Fuel History (1 km / 10 km)"/>
+      <textIdModel id="102" text="Engine &amp; DPF (N47 / N57)"/>
+      <raDataModel id="103"/>
+
+      <textIdModel id="200" text="Fuel History"/>
+      <raDataModel id="201"/>
+      <raDataModel id="202"/>
+      <textIdModel id="203" text="Reset Current History"/>
+      <!-- 15 Volvo-style fuel consumption bar rows (models 210..224) -->
+      <raDataModel id="210"/>
+      <raDataModel id="211"/>
+      <raDataModel id="212"/>
+      <raDataModel id="213"/>
+      <raDataModel id="214"/>
+      <raDataModel id="215"/>
+      <raDataModel id="216"/>
+      <raDataModel id="217"/>
+      <raDataModel id="218"/>
+      <raDataModel id="219"/>
+      <raDataModel id="220"/>
+      <raDataModel id="221"/>
+      <raDataModel id="222"/>
+      <raDataModel id="223"/>
+      <raDataModel id="224"/>
+
+      <textIdModel id="300" text="Engine &amp; DPF"/>
+      <raDataModel id="301"/>
+      <raDataModel id="302"/>
+      <raDataModel id="303"/>
+      <raDataModel id="304"/>
+      <raDataModel id="305"/>
+      <raDataModel id="306"/>
+      <textIdModel id="307" text="Refresh UDS Now"/>
+    </models>
+    <hmiStates>
+      <!-- Main Hub (page 10) -->
+      <hmiState id="10" textModel="100" text="DriveStats">
+        <components>
+          <label id="110" model="103" text=""><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <button id="111" action="11" model="101" text="Fuel History (1 km / 10 km)"/>
+          <button id="112" action="12" model="102" text="Engine &amp; DPF (N47 / N57)"/>
+        </components>
+      </hmiState>
+
+      <!-- Fuel History (page 20): 15 bars with live 1 km / 10 km switch -->
+      <hmiState id="20" parentId="10" textModel="200" text="Fuel History">
+        <components>
+          <button id="230" action="21" model="201" text="Interval: 1 km (click for 10 km)"/>
+          <label id="231" model="202" text=""><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="240" model="210" text=""><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="241" model="211" text=""><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="242" model="212" text=""><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="243" model="213" text=""><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="244" model="214" text=""><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="245" model="215" text=""><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="246" model="216" text=""><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="247" model="217" text=""><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="248" model="218" text=""><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="249" model="219" text=""><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="250" model="220" text=""><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="251" model="221" text=""><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="252" model="222" text=""><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="253" model="223" text=""><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="254" model="224" text=""><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <button id="232" action="22" model="203" text="Reset Current History"/>
+        </components>
+      </hmiState>
+
+      <!-- Engine & DPF (page 30): Live CDS temps + DDE/EGS UDS -->
+      <hmiState id="30" parentId="10" textModel="300" text="Engine &amp; DPF">
+        <components>
+          <label id="310" model="301" text=""><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="311" model="302" text=""><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="312" model="303" text=""><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="313" model="304" text=""><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="314" model="305" text=""><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="315" model="306" text=""><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <button id="316" action="31" model="307" text="Refresh UDS Now"/>
+        </components>
+      </hmiState>
+    </hmiStates>
+  </pluginApp>
+</pluginApps>

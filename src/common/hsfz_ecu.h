@@ -1,0 +1,275 @@
+/* SPDX-License-Identifier: GPL-3.0-only
+ * hsfz_ecu.h - Read-only BMW HSFZ (UDS over TCP port 6801) client with ZGW auto-discovery.
+ *
+ * Targets any BMW F-series ECU via ZGW/FEM/BDC gateway:
+ *   0x12 = DDE (Diesel Engine: N47 / N57 / B47)
+ *   0x18 = EGS (Automatic Transmission: ZF 8HP)
+ *   0x63 = HU_NBT (Head Unit)
+ */
+#ifndef NBT_DS_HSFZ_ECU_H
+#define NBT_DS_HSFZ_ECU_H
+
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/select.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <sys/types.h>
+#include <unistd.h>
+
+#define HSFZ_PORT        6801
+#define HSFZ_DISC_PORT   6811
+#define HSFZ_TESTER      0xF4
+#define HSFZ_ECU_DDE     0x12
+#define HSFZ_ECU_EGS     0x18
+#define HSFZ_ECU_HU      0x63
+
+#define HSFZ_ERR_SEND    -1
+#define HSFZ_ERR_TIMEOUT -2
+#define HSFZ_ERR_CLOSED  -3
+#define HSFZ_ERR_FRAME   -4
+#define HSFZ_ERR_BUSY    -5
+#define HSFZ_ERR_SERVER  -6
+
+static int hsfz_wait_fd(int fd, int for_write, int ms)
+{
+    fd_set set;
+    struct timeval tv;
+    FD_ZERO(&set);
+    FD_SET(fd, &set);
+    tv.tv_sec = ms / 1000;
+    tv.tv_usec = (ms % 1000) * 1000;
+    return select(fd + 1, for_write ? NULL : &set, for_write ? &set : NULL, NULL, &tv);
+}
+
+/* Discover BMW ZGW/FEM gateway IP via UDP port 6811 broadcast (standard ENET discovery).
+ * Returns 1 if discovered and writes dotted IPv4 string into out_ip, else 0. */
+static int hsfz_discover_zgw(char* out_ip, size_t out_sz, int timeout_ms)
+{
+    static const unsigned char disc_pkt[6] = {0x00, 0x00, 0x00, 0x00, 0x00, 0x11};
+    int s = socket(AF_INET, SOCK_DGRAM, 0);
+    int yes = 1;
+    struct sockaddr_in bcast, from;
+    socklen_t fromlen = sizeof(from);
+    unsigned char buf[256];
+    int r;
+
+    if (s < 0) return 0;
+    setsockopt(s, SOL_SOCKET, SO_BROADCAST, &yes, sizeof(yes));
+
+    memset(&bcast, 0, sizeof(bcast));
+    bcast.sin_family = AF_INET;
+    bcast.sin_port = htons(HSFZ_DISC_PORT);
+    bcast.sin_addr.s_addr = htonl(INADDR_BROADCAST);
+
+    (void)sendto(s, disc_pkt, sizeof(disc_pkt), 0, (struct sockaddr*)&bcast, sizeof(bcast));
+    if (hsfz_wait_fd(s, 0, timeout_ms) > 0) {
+        r = (int)recvfrom(s, buf, sizeof(buf), 0, (struct sockaddr*)&from, &fromlen);
+        if (r >= 6) {
+            const char* ip = inet_ntoa(from.sin_addr);
+            if (ip && strcmp(ip, "127.0.0.1") != 0) {
+                snprintf(out_ip, out_sz, "%s", ip);
+                close(s);
+                return 1;
+            }
+        }
+    }
+    close(s);
+    return 0;
+}
+
+static int hsfz_connect(const char* host, int port, int ms, char* err, size_t errsz)
+{
+    struct sockaddr_in to;
+    int s, flags, soerr = 0;
+    socklen_t len = sizeof(soerr);
+
+    memset(&to, 0, sizeof(to));
+    to.sin_family = AF_INET;
+    to.sin_port = htons((unsigned short)port);
+    to.sin_addr.s_addr = inet_addr(host);
+
+    s = socket(AF_INET, SOCK_STREAM, 0);
+    if (s < 0) {
+        if (err && errsz) snprintf(err, errsz, "socket: %s", strerror(errno));
+        return -1;
+    }
+    flags = fcntl(s, F_GETFL, 0);
+    fcntl(s, F_SETFL, flags | O_NONBLOCK);
+    if (connect(s, (struct sockaddr*)&to, sizeof(to)) < 0 && errno != EINPROGRESS) {
+        if (err && errsz) snprintf(err, errsz, "%s", strerror(errno));
+        close(s);
+        return -1;
+    }
+    if (hsfz_wait_fd(s, 1, ms) <= 0) {
+        if (err && errsz) snprintf(err, errsz, "timeout %dms", ms);
+        close(s);
+        return -1;
+    }
+    getsockopt(s, SOL_SOCKET, SO_ERROR, &soerr, &len);
+    if (soerr) {
+        if (err && errsz) snprintf(err, errsz, "%s", strerror(soerr));
+        close(s);
+        return -1;
+    }
+    fcntl(s, F_SETFL, flags);
+    return s;
+}
+
+static int hsfz_read_exact(int s, unsigned char* b, unsigned n, int ms)
+{
+    unsigned got = 0;
+    while (got < n) {
+        int r;
+        if (hsfz_wait_fd(s, 0, ms) <= 0) return HSFZ_ERR_TIMEOUT;
+        r = (int)read(s, b + got, n - got);
+        if (r <= 0) return HSFZ_ERR_CLOSED;
+        got += (unsigned)r;
+    }
+    return 0;
+}
+
+static int hsfz_write_all(int s, const unsigned char* b, unsigned n)
+{
+    unsigned done = 0;
+    while (done < n) {
+        int w = (int)write(s, b + done, n - done);
+        if (w <= 0) return -1;
+        done += (unsigned)w;
+    }
+    return 0;
+}
+
+/* Send one UDS request to target_ecu (e.g. 0x12 DDE, 0x18 EGS, 0x63 HU).
+ * Returns positive UDS reply length in resp, or negative HSFZ_ERR_*. */
+static int hsfz_uds_request(int s, unsigned char target_ecu,
+                            const unsigned char* req, unsigned req_len,
+                            unsigned char* resp, unsigned resp_cap,
+                            int timeout_ms)
+{
+    unsigned char hdr[8];
+    unsigned payload_len = req_len + 2;
+    int busy_retries = 0;
+
+    if (req_len == 0 || req_len > 250) return HSFZ_ERR_FRAME;
+
+    for (;;) {
+        hdr[0] = (unsigned char)((payload_len >> 24) & 0xFF);
+        hdr[1] = (unsigned char)((payload_len >> 16) & 0xFF);
+        hdr[2] = (unsigned char)((payload_len >> 8) & 0xFF);
+        hdr[3] = (unsigned char)(payload_len & 0xFF);
+        hdr[4] = 0x00;
+        hdr[5] = 0x01; /* HSFZ_DATA */
+        hdr[6] = HSFZ_TESTER;
+        hdr[7] = target_ecu;
+
+        if (hsfz_write_all(s, hdr, 8) < 0 || hsfz_write_all(s, req, req_len) < 0)
+            return HSFZ_ERR_SEND;
+
+        for (;;) {
+            unsigned char rh[6];
+            unsigned rlen, ctrl;
+            unsigned char addr[2];
+            unsigned uds_len;
+            int rc = hsfz_read_exact(s, rh, 6, timeout_ms);
+            if (rc < 0) return rc;
+
+            rlen = ((unsigned)rh[0] << 24) | ((unsigned)rh[1] << 16) |
+                   ((unsigned)rh[2] << 8) | (unsigned)rh[3];
+            ctrl = ((unsigned)rh[4] << 8) | (unsigned)rh[5];
+
+            if (ctrl == 0x0012) {
+                /* Alive check -> reply 0x0013 with our tester address */
+                unsigned char skip[16];
+                unsigned char alive[7] = {0, 0, 0, 1, 0x00, 0x13, HSFZ_TESTER};
+                if (rlen > 0 && rlen <= sizeof(skip))
+                    (void)hsfz_read_exact(s, skip, rlen, timeout_ms);
+                (void)hsfz_write_all(s, alive, 7);
+                continue;
+            }
+            if (ctrl == 0x0002) {
+                /* ACK echo of our request: drain and wait for real reply */
+                unsigned char drain[260];
+                unsigned left = rlen;
+                while (left > 0) {
+                    unsigned chunk = left > sizeof(drain) ? sizeof(drain) : left;
+                    if (hsfz_read_exact(s, drain, chunk, timeout_ms) < 0) return HSFZ_ERR_CLOSED;
+                    left -= chunk;
+                }
+                continue;
+            }
+            if (ctrl >= 0x0040 && ctrl <= 0x004F) {
+                /* HSFZ server error (e.g. ECU not reachable / incorrect target) */
+                unsigned char drain[64];
+                unsigned left = rlen;
+                while (left > 0) {
+                    unsigned chunk = left > sizeof(drain) ? sizeof(drain) : left;
+                    (void)hsfz_read_exact(s, drain, chunk, 200);
+                    left -= chunk;
+                }
+                return HSFZ_ERR_SERVER;
+            }
+            if (ctrl != 0x0001 || rlen < 3) {
+                unsigned char drain[256];
+                unsigned left = rlen;
+                while (left > 0) {
+                    unsigned chunk = left > sizeof(drain) ? sizeof(drain) : left;
+                    if (hsfz_read_exact(s, drain, chunk, timeout_ms) < 0) return HSFZ_ERR_CLOSED;
+                    left -= chunk;
+                }
+                continue;
+            }
+            if (hsfz_read_exact(s, addr, 2, timeout_ms) < 0) return HSFZ_ERR_CLOSED;
+            uds_len = rlen - 2;
+            if (uds_len > resp_cap) {
+                unsigned char drain[256];
+                unsigned left = uds_len;
+                while (left > 0) {
+                    unsigned chunk = left > sizeof(drain) ? sizeof(drain) : left;
+                    (void)hsfz_read_exact(s, drain, chunk, timeout_ms);
+                    left -= chunk;
+                }
+                return HSFZ_ERR_FRAME;
+            }
+            if (hsfz_read_exact(s, resp, uds_len, timeout_ms) < 0) return HSFZ_ERR_CLOSED;
+            if (addr[0] != target_ecu) continue;
+
+            /* 7F <svc> 78 = responsePending */
+            if (uds_len >= 3 && resp[0] == 0x7F && resp[2] == 0x78) continue;
+            /* 7F <svc> 21 = busyRepeatRequest */
+            if (uds_len >= 3 && resp[0] == 0x7F && resp[2] == 0x21) {
+                if (++busy_retries > 3) return HSFZ_ERR_BUSY;
+                usleep(100000);
+                break;
+            }
+            return (int)uds_len;
+        }
+    }
+}
+
+/* Convenience helper: UDS 0x22 ReadDataByIdentifier. Returns payload bytes AFTER 62 hi lo, or < 0. */
+static int hsfz_read_did(int s, unsigned char ecu, unsigned short did,
+                         unsigned char* out, unsigned out_cap, int timeout_ms)
+{
+    unsigned char req[3];
+    unsigned char resp[256];
+    int n;
+    req[0] = 0x22;
+    req[1] = (unsigned char)((did >> 8) & 0xFF);
+    req[2] = (unsigned char)(did & 0xFF);
+    n = hsfz_uds_request(s, ecu, req, 3, resp, sizeof(resp), timeout_ms);
+    if (n < 0) return n;
+    if (n >= 3 && resp[0] == 0x62 && resp[1] == req[1] && resp[2] == req[2]) {
+        unsigned plen = (unsigned)(n - 3);
+        if (plen > out_cap) plen = out_cap;
+        if (plen > 0) memcpy(out, resp + 3, plen);
+        return (int)plen;
+    }
+    return -100; /* negative response 7F 22 xx */
+}
+
+#endif
