@@ -8,10 +8,14 @@
       <hmiAction id="12" target="30"/>
       <hmiAction id="13" target="40"/>
       <hmiAction id="14" target="50"/>
+      <hmiAction id="15" target="60"/>
+      <hmiAction id="16" target="70"/>
+      <hmiAction id="17" target="80"/>
       <raAction id="21"/>
       <raAction id="22"/>
       <raAction id="31"/>
       <raAction id="41"/>
+      <raAction id="81"/>
     </actions>
     <models>
       <textIdModel id="3" textId="3" preinst="false"/>
@@ -20,6 +24,9 @@
       <textIdModel id="102" textId="102" preinst="false"/>
       <textIdModel id="104" textId="104" preinst="false"/>
       <textIdModel id="105" textId="105" preinst="false"/>
+      <textIdModel id="106" textId="106" preinst="false"/>
+      <textIdModel id="107" textId="107" preinst="false"/>
+      <textIdModel id="108" textId="108" preinst="false"/>
       <raDataModel id="103"/>
 
       <textIdModel id="200" textId="200" preinst="false"/>
@@ -38,6 +45,16 @@
 
       <textIdModel id="500" textId="500" preinst="false"/>
       <raImageModel id="510"/>
+
+      <textIdModel id="600" textId="600" preinst="false"/>
+      <raImageModel id="610"/>
+
+      <textIdModel id="700" textId="700" preinst="false"/>
+      <raImageModel id="710"/>
+
+      <textIdModel id="800" textId="800" preinst="false"/>
+      <raImageModel id="810"/>
+      <textIdModel id="801" textId="801" preinst="false"/>
     </models>
     <hmiStates>
       <!-- Main Hub (page 10) -->
@@ -48,6 +65,9 @@
           <button id="112" action="12" model="102" text="Engine &amp; DPF (N47 / N57)"/>
           <button id="113" action="13" model="104" text="Performance Timer (0-100)"/>
           <button id="114" action="14" model="105" text="Sport &amp; Turbo (Boost / G)"/>
+          <button id="115" action="15" model="106" text="Injectors (N47 / N57)"/>
+          <button id="116" action="16" model="107" text="Battery &amp; IBS"/>
+          <button id="117" action="17" model="108" text="Fault Codes (DTC Reader)"/>
         </components>
       </hmiState>
 
@@ -109,6 +129,49 @@
               <property id="10" value="260"/>
             </properties>
           </image>
+        </components>
+      </hmiState>
+
+      <!-- Injectors (page 60): 4/6-cyl smooth running corrections -->
+      <hmiState id="60" parentId="10" textModel="600" text="Injectors">
+        <components>
+          <image id="620" model="610">
+            <properties>
+              <property id="1" value="true"/>
+              <property id="2" value="false"/>
+              <property id="9" value="560"/>
+              <property id="10" value="260"/>
+            </properties>
+          </image>
+        </components>
+      </hmiState>
+
+      <!-- Battery & IBS (page 70): SoC %, Voltage, Current, Temp -->
+      <hmiState id="70" parentId="10" textModel="700" text="Battery &amp; IBS">
+        <components>
+          <image id="720" model="710">
+            <properties>
+              <property id="1" value="true"/>
+              <property id="2" value="false"/>
+              <property id="9" value="560"/>
+              <property id="10" value="260"/>
+            </properties>
+          </image>
+        </components>
+      </hmiState>
+
+      <!-- Fault Codes / DTC Reader (page 80): Read-only UDS 0x19 02 -->
+      <hmiState id="80" parentId="10" textModel="800" text="Fault Codes">
+        <components>
+          <image id="820" model="810">
+            <properties>
+              <property id="1" value="true"/>
+              <property id="2" value="false"/>
+              <property id="9" value="560"/>
+              <property id="10" value="260"/>
+            </properties>
+          </image>
+          <button id="816" action="81" model="801" text="Scan Fault Codes (Read-Only)"/>
         </components>
       </hmiState>
     </hmiStates>

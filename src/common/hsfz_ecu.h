@@ -272,4 +272,33 @@ static int hsfz_read_did(int s, unsigned char ecu, unsigned short did,
     return -100; /* negative response 7F 22 xx */
 }
 
+/* Read-only UDS 0x19 02 (reportDTCByStatusMask).
+ * Writes up to max_dtcs entries into out_codes[i] (24-bit BMW hex DTC) and out_status[i].
+ * Returns number of DTCs read (>= 0), or negative on error. */
+static int hsfz_read_dtcs(int s, unsigned char ecu, unsigned char status_mask,
+                          unsigned int* out_codes, unsigned char* out_status,
+                          int max_dtcs, int timeout_ms)
+{
+    unsigned char req[3];
+    unsigned char resp[256];
+    int n, count = 0, off;
+    req[0] = 0x19;
+    req[1] = 0x02;
+    req[2] = status_mask;
+    n = hsfz_uds_request(s, ecu, req, 3, resp, sizeof(resp), timeout_ms);
+    if (n < 0) return n;
+    if (n >= 3 && resp[0] == 0x59 && resp[1] == 0x02) {
+        /* resp[2] = statusAvailabilityMask; then 4-byte records: [DTC_hi, DTC_mid, DTC_lo, status] */
+        for (off = 3; off + 4 <= n && count < max_dtcs; off += 4) {
+            out_codes[count] = ((unsigned int)resp[off] << 16)
+                             | ((unsigned int)resp[off + 1] << 8)
+                             | (unsigned int)resp[off + 2];
+            out_status[count] = resp[off + 3];
+            ++count;
+        }
+        return count;
+    }
+    return -100;
+}
+
 #endif

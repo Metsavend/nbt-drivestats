@@ -207,6 +207,9 @@ static char g_lastChartKey[256] = "";
 static char g_lastEngKey[256] = "";
 static char g_lastPerfKey[256] = "";
 static char g_lastSportKey[256] = "";
+static char g_lastInjKey[256] = "";
+static char g_lastBattKey[256] = "";
+static char g_lastDtcKey[256] = "";
 
 static void parseCsvDoubles(const char* s, double* vals, int count) {
     for (int i = 0; i < count; ++i) vals[i] = 0.0;
@@ -264,6 +267,48 @@ static void parseSportRaw(const char* s, ds_chart::SportDashData& d) {
     d.gLong = vals[4];
     d.maxG = vals[5];
     d.liveL100 = vals[6];
+}
+
+static void parseInjRaw(const char* s, ds_chart::InjectorDashData& d) {
+    memset(&d, 0, sizeof(d));
+    double vals[8];
+    parseCsvDoubles(s, vals, 8);
+    d.cylCount = (int)(vals[0] + 0.5);
+    d.udsOk = vals[1] > 0.5;
+    for (int i = 0; i < 6; ++i) d.corr[i] = vals[2 + i];
+}
+
+static void parseBattRaw(const char* s, ds_chart::BatteryDashData& d) {
+    memset(&d, 0, sizeof(d));
+    double vals[5];
+    parseCsvDoubles(s, vals, 5);
+    d.udsOk = vals[0] > 0.5;
+    d.voltageV = vals[1];
+    d.currentA = vals[2];
+    d.socPct = vals[3];
+    d.tempC = vals[4];
+}
+
+static void parseDtcRaw(const char* s, ds_chart::DtcDashData& d) {
+    memset(&d, 0, sizeof(d));
+    const char* p = s;
+    char* end = NULL;
+    d.scanned = strtol(p, &end, 10) != 0;
+    if (*end == ',') p = end + 1; else return;
+    d.count = (int)strtol(p, &end, 10);
+    if (d.count < 0) d.count = 0;
+    if (d.count > 6) d.count = 6;
+    for (int i = 0; i < d.count && *end == ','; ++i) {
+        p = end + 1;
+        const char* c1 = strchr(p, ':');
+        if (!c1) break;
+        size_t elen = (size_t)(c1 - p);
+        if (elen >= sizeof(d.items[i].ecu)) elen = sizeof(d.items[i].ecu) - 1;
+        memcpy(d.items[i].ecu, p, elen);
+        d.items[i].ecu[elen] = '\0';
+        d.items[i].code = (uint32_t)strtoul(c1 + 1, &end, 16);
+        if (*end == ':') d.items[i].status = (uint8_t)strtoul(end + 1, &end, 16);
+    }
 }
 
 static void refreshModels(bool forceChart = false) {
@@ -328,6 +373,36 @@ static void refreshModels(bool forceChart = false) {
                 g_app->updateModel(510u, img);
             }
         }
+        else if (strncmp(line, "inj_raw=", 8) == 0) {
+            if (forceChart || strcmp(line + 8, g_lastInjKey) != 0) {
+                snprintf(g_lastInjKey, sizeof(g_lastInjKey), "%s", line + 8);
+                ds_chart::InjectorDashData id;
+                parseInjRaw(line + 8, id);
+                unsigned pngLen = ds_chart::renderInjectorsPng(id, g_pngBuf);
+                bmw::Image img(g_pngBuf, pngLen);
+                g_app->updateModel(610u, img);
+            }
+        }
+        else if (strncmp(line, "batt_raw=", 9) == 0) {
+            if (forceChart || strcmp(line + 9, g_lastBattKey) != 0) {
+                snprintf(g_lastBattKey, sizeof(g_lastBattKey), "%s", line + 9);
+                ds_chart::BatteryDashData bd;
+                parseBattRaw(line + 9, bd);
+                unsigned pngLen = ds_chart::renderBatteryIbsPng(bd, g_pngBuf);
+                bmw::Image img(g_pngBuf, pngLen);
+                g_app->updateModel(710u, img);
+            }
+        }
+        else if (strncmp(line, "dtc_raw=", 8) == 0) {
+            if (forceChart || strcmp(line + 8, g_lastDtcKey) != 0) {
+                snprintf(g_lastDtcKey, sizeof(g_lastDtcKey), "%s", line + 8);
+                ds_chart::DtcDashData dd;
+                parseDtcRaw(line + 8, dd);
+                unsigned pngLen = ds_chart::renderDtcPng(dd, g_pngBuf);
+                bmw::Image img(g_pngBuf, pngLen);
+                g_app->updateModel(810u, img);
+            }
+        }
     }
     fclose(f);
 }
@@ -350,6 +425,11 @@ static bool onRefreshUds(void*, const bmw::Parcel&) {
 
 static bool onResetPerf(void*, const bmw::Parcel&) {
     sendCmd("reset_perf");
+    return true;
+}
+
+static bool onScanDtc(void*, const bmw::Parcel&) {
+    sendCmd("scan_dtc");
     return true;
 }
 
@@ -431,10 +511,12 @@ static void* createApp(void* disp, const char* name, const void* b1, const void*
     bmw::ActionDelegate dReset  = {&g_cds, onResetHistory};
     bmw::ActionDelegate dUds    = {&g_cds, onRefreshUds};
     bmw::ActionDelegate dPerf   = {&g_cds, onResetPerf};
+    bmw::ActionDelegate dDtc    = {&g_cds, onScanDtc};
     g_app->addHandler(21u, dToggle);
     g_app->addHandler(22u, dReset);
     g_app->addHandler(31u, dUds);
     g_app->addHandler(41u, dPerf);
+    g_app->addHandler(81u, dDtc);
 
     g_app->start();
     launchBootScript();

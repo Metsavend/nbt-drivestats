@@ -540,6 +540,211 @@ static unsigned renderSportTurboPng(const SportDashData& s, uint8_t* outPng) {
     return encodeRgbPng(rgb, W, H, outPng);
 }
 
+struct InjectorDashData {
+    int cylCount;     /* 4 (N47/B47) or 6 (N57) */
+    bool udsOk;
+    double corr[6];   /* mg/hub, typically -3.0 .. +3.0 */
+};
+
+/* 5. N47 (4-cyl) / N57 (6-cyl) Injector Smooth-Running Corrections PNG (560x260) */
+static unsigned renderInjectorsPng(const InjectorDashData& d, uint8_t* outPng) {
+    static uint8_t rgb[kMaxW * kMaxH * 3];
+    const int W = 560, H = 260;
+    drawBox(rgb, W, H, 0, 0, W, H, 12, 14, 18, 62, 70, 82);
+
+    int nCyl = (d.cylCount == 6) ? 6 : 4;
+    char buf[48];
+    snprintf(buf, sizeof(buf), "INJECTOR CORRECTIONS (%d-CYL)", nCyl);
+    drawText(rgb, W, H, 16, 16, buf, 2, 235, 240, 248);
+
+    double maxAbs = 0.0;
+    for (int i = 0; i < nCyl; ++i) {
+        double a = d.corr[i] < 0 ? -d.corr[i] : d.corr[i];
+        if (a > maxAbs) maxAbs = a;
+    }
+    if (!d.udsOk) {
+        drawBox(rgb, W, H, 404, 10, 142, 22, 50, 54, 64, 110, 118, 132);
+        drawText(rgb, W, H, 418, 16, "UDS WAITING", 2, 200, 208, 220);
+    } else if (maxAbs < 1.5) {
+        drawBox(rgb, W, H, 424, 10, 122, 22, 28, 115, 62, 72, 215, 125);
+        drawText(rgb, W, H, 444, 16, "ALL OK", 2, 235, 255, 240);
+    } else {
+        drawBox(rgb, W, H, 406, 10, 140, 22, 185, 95, 22, 255, 175, 70);
+        drawText(rgb, W, H, 420, 16, "CHECK INJ!", 2, 255, 255, 255);
+    }
+
+    /* Bipolar chart area: +3.0 at top, 0.0 in middle, -3.0 at bottom */
+    const int plotX = 56, plotY = 46, plotW = 486, plotH = 172;
+    const int midY = plotY + plotH / 2;
+    drawBox(rgb, W, H, plotX, plotY, plotW, plotH, 18, 21, 28, 55, 62, 76);
+
+    /* Horizontal reference lines: +3, +1.5, 0, -1.5, -3 */
+    fillRect(rgb, W, H, plotX, midY, plotW, 2, 140, 150, 168);
+    fillRect(rgb, W, H, plotX, plotY + plotH / 4, plotW, 1, 45, 52, 64);
+    fillRect(rgb, W, H, plotX, plotY + (3 * plotH) / 4, plotW, 1, 45, 52, 64);
+    drawText(rgb, W, H, 8, plotY + 2, "+3.0", 2, 165, 175, 190);
+    drawText(rgb, W, H, 16, midY - 5, "0.0", 2, 205, 215, 230);
+    drawText(rgb, W, H, 8, plotY + plotH - 12, "-3.0", 2, 165, 175, 190);
+
+    const int slotW = plotW / nCyl;
+    const int barW = (nCyl == 4) ? 58 : 42;
+    for (int i = 0; i < nCyl; ++i) {
+        int bx = plotX + i * slotW + (slotW - barW) / 2;
+        double v = d.udsOk ? d.corr[i] : 0.0;
+        double c = v;
+        if (c > 3.0) c = 3.0;
+        if (c < -3.0) c = -3.0;
+        double av = c < 0 ? -c : c;
+
+        uint8_t r = 46, g = 204, b = 113;
+        if (av >= 2.0)      { r = 235; g = 72;  b = 58; }
+        else if (av >= 1.0) { r = 245; g = 155; b = 35; }
+
+        int bh = (int)((av / 3.0) * (plotH / 2 - 6) + 0.5);
+        if (bh < 3 && av > 0.02) bh = 3;
+        if (c >= 0.0) {
+            fillRect(rgb, W, H, bx, midY - bh, barW, bh, r, g, b);
+        } else {
+            fillRect(rgb, W, H, bx, midY + 2, barW, bh, r, g, b);
+        }
+
+        snprintf(buf, sizeof(buf), "C%d", i + 1);
+        drawText(rgb, W, H, bx + barW / 2 - 8, plotY + plotH + 8, buf, 2, 195, 205, 220);
+        if (d.udsOk) {
+            snprintf(buf, sizeof(buf), "%+.2F", v);
+            int ty = (c >= 0.0) ? (midY - bh - 16) : (midY + bh + 6);
+            if (ty < plotY + 4) ty = plotY + 4;
+            if (ty > plotY + plotH - 14) ty = plotY + plotH - 14;
+            drawText(rgb, W, H, bx + 2, ty, buf, 2, 235, 242, 250);
+        }
+    }
+
+    return encodeRgbPng(rgb, W, H, outPng);
+}
+
+struct BatteryDashData {
+    bool udsOk;
+    double voltageV;
+    double currentA;   /* + charging, - discharging */
+    double socPct;     /* 0..100% */
+    double tempC;
+};
+
+/* 6. Battery & IBS Alternator Monitor PNG (560x260) */
+static unsigned renderBatteryIbsPng(const BatteryDashData& b, uint8_t* outPng) {
+    static uint8_t rgb[kMaxW * kMaxH * 3];
+    const int W = 560, H = 260;
+    drawBox(rgb, W, H, 0, 0, W, H, 12, 14, 18, 62, 70, 82);
+
+    /* Top Battery Graphic + SoC % */
+    drawBox(rgb, W, H, 12, 12, 536, 114, 20, 24, 32, 72, 82, 98);
+    drawText(rgb, W, H, 26, 24, "BATTERY / IBS", 2, 235, 240, 248);
+
+    /* Charging / Idle / Low badge */
+    if (!b.udsOk) {
+        drawBox(rgb, W, H, 386, 20, 148, 24, 50, 54, 64, 110, 118, 132);
+        drawText(rgb, W, H, 400, 27, "UDS WAITING", 2, 200, 208, 220);
+    } else if (b.voltageV >= 13.4) {
+        drawBox(rgb, W, H, 400, 20, 134, 24, 28, 115, 62, 72, 215, 125);
+        drawText(rgb, W, H, 414, 27, "CHARGING", 2, 235, 255, 240);
+    } else if (b.voltageV < 11.9) {
+        drawBox(rgb, W, H, 400, 20, 134, 24, 185, 38, 28, 255, 100, 80);
+        drawText(rgb, W, H, 412, 27, "LOW BATT!", 2, 255, 255, 255);
+    } else {
+        drawBox(rgb, W, H, 396, 20, 138, 24, 42, 78, 128, 95, 165, 235);
+        drawText(rgb, W, H, 408, 27, "DISCHARGE", 2, 235, 245, 255);
+    }
+
+    /* Large battery bar icon */
+    double soc = b.udsOk ? b.socPct : 0.0;
+    if (soc < 0.0) soc = 0.0;
+    if (soc > 100.0) soc = 100.0;
+    drawBox(rgb, W, H, 26, 56, 370, 52, 14, 16, 22, 130, 140, 155);
+    fillRect(rgb, W, H, 396, 70, 10, 24, 130, 140, 155); /* battery terminal nub */
+    int fw = (int)(soc / 100.0 * 362.0 + 0.5);
+    if (fw > 0) {
+        uint8_t r = soc >= 60.0 ? 46 : (soc >= 35.0 ? 245 : 235);
+        uint8_t g = soc >= 60.0 ? 204 : (soc >= 35.0 ? 155 : 65);
+        uint8_t bl = soc >= 60.0 ? 113 : (soc >= 35.0 ? 35 : 55);
+        fillRect(rgb, W, H, 30, 60, fw, 44, r, g, bl);
+    }
+
+    char buf[48];
+    if (b.udsOk) snprintf(buf, sizeof(buf), "%.0F%%", soc);
+    else snprintf(buf, sizeof(buf), "--%%");
+    drawText(rgb, W, H, 424, 68, buf, 5, 245, 248, 252);
+
+    /* Bottom 3 Telemetry Tiles: Voltage / Current / Battery Temp */
+    drawBox(rgb, W, H, 12, 138, 172, 110, 20, 24, 32, 72, 82, 98);
+    drawText(rgb, W, H, 26, 152, "VOLTAGE", 2, 160, 172, 188);
+    if (b.udsOk) snprintf(buf, sizeof(buf), "%.2FV", b.voltageV); else snprintf(buf, sizeof(buf), "--.-V");
+    drawText(rgb, W, H, 24, 186, buf, 3, 95, 225, 145);
+
+    drawBox(rgb, W, H, 194, 138, 172, 110, 20, 24, 32, 72, 82, 98);
+    drawText(rgb, W, H, 208, 152, "CURRENT", 2, 160, 172, 188);
+    if (b.udsOk) snprintf(buf, sizeof(buf), "%+.1FA", b.currentA); else snprintf(buf, sizeof(buf), "--.-A");
+    drawText(rgb, W, H, 204, 186, buf, 3, 100, 225, 255);
+
+    drawBox(rgb, W, H, 376, 138, 172, 110, 20, 24, 32, 72, 82, 98);
+    drawText(rgb, W, H, 390, 152, "BATT TEMP", 2, 160, 172, 188);
+    if (b.udsOk) snprintf(buf, sizeof(buf), "%.0F C", b.tempC); else snprintf(buf, sizeof(buf), "-- C");
+    drawText(rgb, W, H, 392, 186, buf, 3, 245, 175, 55);
+
+    return encodeRgbPng(rgb, W, H, outPng);
+}
+
+struct DtcItem {
+    char ecu[8];      /* "DDE" or "EGS" */
+    uint32_t code;    /* 24-bit BMW hex DTC */
+    uint8_t status;   /* UDS status mask */
+};
+
+struct DtcDashData {
+    bool scanned;
+    int count;
+    DtcItem items[6];
+};
+
+/* 7. Read-Only UDS 0x19 02 DTC Fault Reader Card PNG (560x260) */
+static unsigned renderDtcPng(const DtcDashData& d, uint8_t* outPng) {
+    static uint8_t rgb[kMaxW * kMaxH * 3];
+    const int W = 560, H = 260;
+    drawBox(rgb, W, H, 0, 0, W, H, 12, 14, 18, 62, 70, 82);
+
+    drawText(rgb, W, H, 16, 16, "FAULT CODES (DDE + EGS)", 2, 235, 240, 248);
+
+    char buf[64];
+    if (!d.scanned) {
+        drawBox(rgb, W, H, 16, 52, 528, 192, 20, 24, 32, 72, 82, 98);
+        drawText(rgb, W, H, 96, 126, "PRESS SCAN FAULT CODES", 2, 175, 185, 200);
+        drawText(rgb, W, H, 130, 154, "100% READ-ONLY UDS 0X19", 2, 120, 135, 155);
+    } else if (d.count == 0) {
+        drawBox(rgb, W, H, 16, 52, 528, 192, 22, 68, 42, 72, 215, 125);
+        drawText(rgb, W, H, 118, 114, "0 FAULTS FOUND!", 3, 235, 255, 242);
+        drawText(rgb, W, H, 112, 158, "DDE 0X12 + EGS 0X18 CLEAN", 2, 185, 240, 205);
+    } else {
+        snprintf(buf, sizeof(buf), "%d FAULT%s", d.count, d.count == 1 ? "" : "S");
+        drawBox(rgb, W, H, 420, 10, 126, 22, 185, 38, 28, 255, 100, 80);
+        drawText(rgb, W, H, 434, 16, buf, 2, 255, 255, 255);
+
+        int shown = d.count > 6 ? 6 : d.count;
+        for (int i = 0; i < shown; ++i) {
+            int ry = 46 + i * 34;
+            bool active = (d.items[i].status & 0x01) != 0;
+            drawBox(rgb, W, H, 16, ry, 528, 28, 24, 28, 38, active ? 220 : 80, active ? 75 : 90, active ? 60 : 108);
+            drawText(rgb, W, H, 28, ry + 9, d.items[i].ecu, 2, 100, 225, 255);
+            snprintf(buf, sizeof(buf), "0X%06X", (unsigned)(d.items[i].code & 0xFFFFFFu));
+            drawText(rgb, W, H, 106, ry + 9, buf, 2, 245, 248, 252);
+            snprintf(buf, sizeof(buf), "ST:%02X", (unsigned)d.items[i].status);
+            drawText(rgb, W, H, 260, ry + 9, buf, 2, 170, 180, 195);
+            drawText(rgb, W, H, 420, ry + 9, active ? "ACTIVE" : "STORED", 2,
+                     active ? 255 : 245, active ? 105 : 185, active ? 90 : 75);
+        }
+    }
+
+    return encodeRgbPng(rgb, W, H, outPng);
+}
+
 } // namespace ds_chart
 
 #endif

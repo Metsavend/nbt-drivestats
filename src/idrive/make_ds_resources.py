@@ -21,6 +21,9 @@ def build_resources(out_dir):
         102: "Engine & DPF (N47 / N57)",
         104: "Performance Timer (0-100)",
         105: "Sport & Turbo (Boost / G)",
+        106: "Injectors (N47 / N57)",
+        107: "Battery & IBS",
+        108: "Fault Codes (DTC Reader)",
         200: "Fuel History",
         203: "Reset Current History",
         300: "Engine & DPF",
@@ -28,6 +31,10 @@ def build_resources(out_dir):
         400: "Performance Timer",
         401: "Reset Best Times",
         500: "Sport & Turbo",
+        600: "Injectors",
+        700: "Battery & IBS",
+        800: "Fault Codes",
+        801: "Scan Fault Codes (Read-Only)",
     }
     languages = ["de", "en-UK", "en-US", "es-US", "es-ES", "fr-FR", "fr-CA", "it", "pt", "ru"]
     with zipfile.ZipFile(out / "NbtDriveStats_ALL_Texts.zip", "w", zipfile.ZIP_DEFLATED) as zf:

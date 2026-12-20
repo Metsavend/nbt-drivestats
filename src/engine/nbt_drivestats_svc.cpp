@@ -169,7 +169,17 @@ struct UdsData {
     double boostBar;
     double railBar;
     double battV;
+    double battCurrentA;
+    double battSocPct;
+    double battTempC;
     double egsOilC;
+    int cylCount;
+    double injCorr[6];
+    bool dtcScanned;
+    int dtcCount;
+    char dtcEcu[6][8];
+    unsigned int dtcCode[6];
+    unsigned char dtcStatus[6];
 };
 
 static void pollUds(UdsData& u) {
@@ -236,8 +246,70 @@ static void pollUds(UdsData& u) {
     if (n < 1) n = hsfz_read_did(s, HSFZ_ECU_EGS, 0x5904, b, sizeof(b), 600);
     if (n >= 1) { u.egsOilC = (double)b[0] - 40.0; any = true; }
 
+    /* DDE 0x12: Injector smooth-running corrections (4-cyl N47 or 6-cyl N57, signed 16-bit * 0.01 mg/hub) */
+    int foundCyls = 0;
+    for (int ci = 0; ci < 6; ++ci) {
+        unsigned short did = (unsigned short)(0x5811 + ci);
+        n = hsfz_read_did(s, HSFZ_ECU_DDE, did, b, sizeof(b), 400);
+        if (n >= 2) {
+            int16_t sv = (int16_t)(((unsigned)b[0] << 8) | b[1]);
+            u.injCorr[ci] = (double)sv * 0.01;
+            foundCyls = ci + 1;
+            any = true;
+        }
+    }
+    if (foundCyls >= 6) u.cylCount = 6;
+    else if (foundCyls >= 4) u.cylCount = 4;
+    else if (u.cylCount == 0) u.cylCount = 4;
+
+    /* Battery IBS (SoC / Current / Temp from DDE/FEM if available) */
+    n = hsfz_read_did(s, HSFZ_ECU_DDE, 0x5840, b, sizeof(b), 400);
+    if (n >= 1) { u.battSocPct = (double)b[0]; any = true; }
+    n = hsfz_read_did(s, HSFZ_ECU_DDE, 0x5841, b, sizeof(b), 400);
+    if (n >= 2) {
+        int16_t sv = (int16_t)(((unsigned)b[0] << 8) | b[1]);
+        u.battCurrentA = (double)sv * 0.1;
+        any = true;
+    }
+    n = hsfz_read_did(s, HSFZ_ECU_DDE, 0x5842, b, sizeof(b), 400);
+    if (n >= 1) { u.battTempC = (double)b[0] - 40.0; any = true; }
+
     close(s);
     u.connected = any;
+}
+
+static void scanDtcs(UdsData& u) {
+    char err[64];
+    int s = -1;
+    if (u.zgwIp[0]) s = hsfz_connect(u.zgwIp, HSFZ_PORT, 800, err, sizeof(err));
+    if (s < 0) {
+        char disc[32] = "";
+        if (hsfz_discover_zgw(disc, sizeof(disc), 600))
+            s = hsfz_connect(disc, HSFZ_PORT, 800, err, sizeof(err));
+    }
+    if (s < 0) s = hsfz_connect("169.254.199.99", HSFZ_PORT, 600, err, sizeof(err));
+    if (s < 0) return;
+
+    u.dtcCount = 0;
+    unsigned int codes[6];
+    unsigned char st[6];
+    struct Target { unsigned char ecu; const char* tag; } targets[2] = {
+        {HSFZ_ECU_DDE, "DDE"},
+        {HSFZ_ECU_EGS, "EGS"},
+    };
+    for (int t = 0; t < 2; ++t) {
+        int left = 6 - u.dtcCount;
+        if (left <= 0) break;
+        int n = hsfz_read_dtcs(s, targets[t].ecu, 0x0F, codes, st, left, 1000);
+        for (int i = 0; i < n && u.dtcCount < 6; ++i) {
+            snprintf(u.dtcEcu[u.dtcCount], sizeof(u.dtcEcu[0]), "%s", targets[t].tag);
+            u.dtcCode[u.dtcCount] = codes[i];
+            u.dtcStatus[u.dtcCount] = st[i];
+            ++u.dtcCount;
+        }
+    }
+    u.dtcScanned = true;
+    close(s);
 }
 
 struct PerfState {
@@ -362,6 +434,17 @@ static void writeState(const FuelRing& r1, const FuelRing& r10, const CdsData& c
     fprintf(f, "sport_raw=%.2f,%.1f,%.1f,%.1f,%.2f,%.2f,%.1f\n",
             uds.boostBar, cds.oilC, cds.coolantC, cds.speedKmh,
             perf.gLong, perf.maxG, liveL100 >= 0.0 ? liveL100 : cds.avg1);
+    fprintf(f, "inj_raw=%d,%d,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f\n",
+            uds.cylCount ? uds.cylCount : 4, uds.connected ? 1 : 0,
+            uds.injCorr[0], uds.injCorr[1], uds.injCorr[2],
+            uds.injCorr[3], uds.injCorr[4], uds.injCorr[5]);
+    fprintf(f, "batt_raw=%d,%.2f,%.1f,%.0f,%.0f\n",
+            uds.connected ? 1 : 0, uds.battV, uds.battCurrentA, uds.battSocPct, uds.battTempC);
+    fprintf(f, "dtc_raw=%d,%d", uds.dtcScanned ? 1 : 0, uds.dtcCount);
+    for (int i = 0; i < uds.dtcCount && i < 6; ++i) {
+        fprintf(f, ",%s:%06X:%02X", uds.dtcEcu[i], uds.dtcCode[i] & 0xFFFFFFu, (unsigned)uds.dtcStatus[i]);
+    }
+    fprintf(f, "\n");
 
     fclose(f);
     chmod(kStateTmp, 0644);
@@ -416,6 +499,7 @@ int main() {
                 perf.maxG = 0.0;
                 savePerfBest(perf);
             }
+            else if (strncmp(cmd, "scan_dtc", 8) == 0) { scanDtcs(uds); }
             else if (strncmp(cmd, "poll", 4) == 0) { nextUds = now; }
         }
 
