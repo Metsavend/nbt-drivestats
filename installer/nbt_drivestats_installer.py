@@ -69,9 +69,9 @@ def do_install(host, port, user, password, log=print):
             upload_bytes(c, src.read_bytes(), dst, f["mode"])
             log(f"  -> {dst} ({f['size']} bytes)")
 
-        run_ssh(c, f"rm -f {slot_path}/unproven {rt_dir}/disabled && echo {target_slot} > {rt_dir}/slot")
+        run_ssh(c, f"rm -f {slot_path}/unproven {rt_dir}/disabled && echo {target_slot} > {rt_dir}/slot && sync")
         log("Install complete! Reboot NBT (e.g. hold volume knob 30 s or let car sleep).")
-        log("DriveStats will appear under Vehicle information -> DriveStats.")
+        log("Drive Stats will appear under Vehicle information -> Drive Stats.")
     finally:
         c.close()
 
