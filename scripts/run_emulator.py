@@ -107,8 +107,7 @@ def main():
     from inspect_nbt_ifs import find_imagefs
     from repack_nbt_ifs import repack
 
-    hmi_start = Path(r"C:\Users\raine\nbt-aacp-testnext\local\emulator\out\nbt_hmi_start")
-    has_fast = hmi_start.is_file()
+    has_fast = False
 
     data = src_ifs.read_bytes()
     entry = next(e for e in find_imagefs(data)["entries"] if e["path"] == "proc/boot/.startupscript")

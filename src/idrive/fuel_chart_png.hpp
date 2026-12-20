@@ -10,6 +10,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "bmw_dtc_db.hpp"
 
 namespace ds_chart {
 
@@ -279,7 +280,7 @@ struct EngineDashData {
 };
 
 /* 2. Visual BMW-style Engine & DPF Telemetry Card PNG (560x260) */
-static unsigned renderEngineDpfPng(const EngineDashData& d, uint8_t* outPng) {
+static unsigned renderEngineDpfPng(const EngineDashData& d, uint8_t* outPng, bool et = false) {
     static uint8_t rgb[kMaxW * kMaxH * 3];
     const int W = 560, H = 260;
     drawBox(rgb, W, H, 0, 0, W, H, 12, 14, 18, 62, 70, 82);
@@ -297,13 +298,13 @@ static unsigned renderEngineDpfPng(const EngineDashData& d, uint8_t* outPng) {
     /* Status badge (top right) */
     if (!d.udsOk) {
         drawBox(rgb, W, H, 376, 22, 158, 24, 50, 54, 64, 110, 118, 132);
-        drawText(rgb, W, H, 392, 29, "UDS WAITING", 2, 200, 208, 220);
+        drawText(rgb, W, H, 392, 29, et ? "UDS OOTEL" : "UDS WAITING", 2, 200, 208, 220);
     } else if (d.regenActive) {
-        drawBox(rgb, W, H, 366, 22, 168, 24, 185, 38, 28, 255, 100, 80);
-        drawText(rgb, W, H, 378, 29, "REGEN ACTIVE!", 2, 255, 255, 255);
+        drawBox(rgb, W, H, 354, 22, 180, 24, 185, 38, 28, 255, 100, 80);
+        drawText(rgb, W, H, 366, 29, et ? "REGEN AKTIIV!" : "REGEN ACTIVE!", 2, 255, 255, 255);
     } else {
         drawBox(rgb, W, H, 404, 22, 130, 24, 28, 115, 62, 72, 215, 125);
-        drawText(rgb, W, H, 422, 29, "DPF IDLE", 2, 235, 255, 240);
+        drawText(rgb, W, H, 418, 29, et ? "DPF OOTEL" : "DPF IDLE", 2, 235, 255, 240);
     }
 
     /* DPF Soot progress bar */
@@ -321,16 +322,16 @@ static unsigned renderEngineDpfPng(const EngineDashData& d, uint8_t* outPng) {
 
     char buf[64];
     if (d.udsOk) {
-        snprintf(buf, sizeof(buf), "SOOT %.1FG %.0F%%", d.sootG, pct);
+        snprintf(buf, sizeof(buf), "%s %.1FG %.0F%%", et ? "TAHM" : "SOOT", d.sootG, pct);
         drawText(rgb, W, H, 24, 82, buf, 2, 235, 242, 250);
-        snprintf(buf, sizeof(buf), "ASH %.1FG", d.ashG);
+        snprintf(buf, sizeof(buf), "%s %.1FG", et ? "TUHK" : "ASH", d.ashG);
         drawText(rgb, W, H, 198, 82, buf, 2, 185, 195, 210);
         snprintf(buf, sizeof(buf), "TEMP %.0FC", d.dpfTempC);
         drawText(rgb, W, H, 314, 82, buf, 2, 245, 175, 75);
         snprintf(buf, sizeof(buf), "%.0FKM", d.lastRegenKm);
         drawText(rgb, W, H, 452, 82, buf, 2, 130, 210, 255);
     } else {
-        drawText(rgb, W, H, 24, 82, "WAITING FOR ZGW / DDE 0X12", 2, 165, 175, 190);
+        drawText(rgb, W, H, 24, 82, et ? "OOTAN ZGW / DDE 0X12" : "WAITING FOR ZGW / DDE 0X12", 2, 165, 175, 190);
     }
 
     /* Bottom 2x2 Telemetry Tiles */
@@ -339,7 +340,7 @@ static unsigned renderEngineDpfPng(const EngineDashData& d, uint8_t* outPng) {
     fillRect(rgb, W, H, 22, 134, 6, 34, d.coolantC < 60 ? 60 : (d.coolantC > 100 ? 235 : 46),
              d.coolantC < 60 ? 160 : (d.coolantC > 100 ? 65 : 204),
              d.coolantC < 60 ? 255 : (d.coolantC > 100 ? 55 : 113));
-    drawText(rgb, W, H, 38, 132, "COOLANT", 2, 165, 175, 190);
+    drawText(rgb, W, H, 38, 132, et ? "JAHUTUS" : "COOLANT", 2, 165, 175, 190);
     snprintf(buf, sizeof(buf), "%.0F C", d.coolantC);
     drawText(rgb, W, H, 38, 154, buf, 3, 245, 248, 252);
 
@@ -348,24 +349,24 @@ static unsigned renderEngineDpfPng(const EngineDashData& d, uint8_t* outPng) {
     fillRect(rgb, W, H, 204, 134, 6, 34, d.oilC < 70 ? 60 : (d.oilC > 118 ? 235 : 245),
              d.oilC < 70 ? 160 : (d.oilC > 118 ? 65 : 165),
              d.oilC < 70 ? 255 : (d.oilC > 118 ? 55 : 45));
-    drawText(rgb, W, H, 220, 132, "ENGINE OIL", 2, 165, 175, 190);
+    drawText(rgb, W, H, 220, 132, et ? "MOOTORI OLI" : "ENGINE OIL", 2, 165, 175, 190);
     snprintf(buf, sizeof(buf), "%.0F C", d.oilC);
     drawText(rgb, W, H, 220, 154, buf, 3, 245, 248, 252);
 
     /* Tile 3: ZF 8HP Gearbox Oil */
     drawBox(rgb, W, H, 376, 122, 172, 60, 22, 26, 34, 65, 74, 88);
     fillRect(rgb, W, H, 386, 134, 6, 34, 90, 210, 255);
-    drawText(rgb, W, H, 402, 132, "ZF 8HP OIL", 2, 165, 175, 190);
+    drawText(rgb, W, H, 402, 132, et ? "ZF 8HP OLI" : "ZF 8HP OIL", 2, 165, 175, 190);
     if (d.udsOk) snprintf(buf, sizeof(buf), "%.0F C", d.egsOilC);
     else snprintf(buf, sizeof(buf), "-- C");
     drawText(rgb, W, H, 402, 154, buf, 3, 245, 248, 252);
 
     /* Bottom Strip: Boost / Rail / Battery / Exterior */
     drawBox(rgb, W, H, 12, 192, 536, 56, 22, 26, 34, 65, 74, 88);
-    drawText(rgb, W, H, 26, 202, "BOOST", 2, 155, 165, 180);
+    drawText(rgb, W, H, 26, 202, et ? "TURBO" : "BOOST", 2, 155, 165, 180);
     drawText(rgb, W, H, 168, 202, "RAIL", 2, 155, 165, 180);
-    drawText(rgb, W, H, 310, 202, "BATTERY", 2, 155, 165, 180);
-    drawText(rgb, W, H, 444, 202, "EXT", 2, 155, 165, 180);
+    drawText(rgb, W, H, 310, 202, et ? "AKU" : "BATTERY", 2, 155, 165, 180);
+    drawText(rgb, W, H, 444, 202, et ? "VALIS" : "EXT", 2, 155, 165, 180);
 
     if (d.udsOk) snprintf(buf, sizeof(buf), "%.2F BAR", d.boostBar); else snprintf(buf, sizeof(buf), "--");
     drawText(rgb, W, H, 26, 224, buf, 2, 100, 225, 255);
@@ -395,38 +396,38 @@ struct PerfDashData {
 };
 
 /* 3. Performance Acceleration Timer PNG (560x260): live digital speed + 0-60 / 0-100 / 80-120 table */
-static unsigned renderPerfTimerPng(const PerfDashData& p, uint8_t* outPng) {
+static unsigned renderPerfTimerPng(const PerfDashData& p, uint8_t* outPng, bool et = false) {
     static uint8_t rgb[kMaxW * kMaxH * 3];
     const int W = 560, H = 260;
     drawBox(rgb, W, H, 0, 0, W, H, 12, 14, 18, 62, 70, 82);
 
     /* Left large digital speed & live timer card */
     drawBox(rgb, W, H, 12, 12, 230, 236, 20, 24, 32, 72, 82, 98);
-    drawText(rgb, W, H, 26, 24, "SPEED KM/H", 2, 160, 172, 188);
+    drawText(rgb, W, H, 26, 24, et ? "KIIRUS KM/H" : "SPEED KM/H", 2, 160, 172, 188);
 
     char buf[48];
     snprintf(buf, sizeof(buf), "%3.0F", p.speedKmh);
     drawText(rgb, W, H, 30, 56, buf, 7, 250, 252, 255);
 
     /* Status badge */
-    const char* stTxt = "STOP TO ARM";
+    const char* stTxt = et ? "PEATU ALUST." : "STOP TO ARM";
     uint8_t sr = 60, sg = 68, sb = 82;
-    if (p.state == 1)      { stTxt = "ARMED - GO!"; sr = 35;  sg = 145; sb = 75;  }
-    else if (p.state == 2) { stTxt = "TIMING...";   sr = 225; sg = 115; sb = 25;  }
-    else if (p.state == 3) { stTxt = "RUN DONE!";   sr = 35;  sg = 125; sb = 185; }
+    if (p.state == 1)      { stTxt = et ? "VALMIS-LAKS!" : "ARMED - GO!"; sr = 35;  sg = 145; sb = 75;  }
+    else if (p.state == 2) { stTxt = et ? "MOODAB..."    : "TIMING...";   sr = 225; sg = 115; sb = 25;  }
+    else if (p.state == 3) { stTxt = et ? "VALMIS!"      : "RUN DONE!";   sr = 35;  sg = 125; sb = 185; }
     drawBox(rgb, W, H, 26, 134, 202, 28, sr, sg, sb, 210, 220, 235);
     drawText(rgb, W, H, 40, 143, stTxt, 2, 255, 255, 255);
 
     /* Live stopwatch */
-    drawText(rgb, W, H, 26, 178, "ELAPSED", 2, 155, 165, 180);
+    drawText(rgb, W, H, 26, 178, et ? "AEG" : "ELAPSED", 2, 155, 165, 180);
     snprintf(buf, sizeof(buf), "%5.2F S", p.curSec);
     drawText(rgb, W, H, 26, 202, buf, 4, 245, 175, 55);
 
     /* Right table: Last vs Best times */
     drawBox(rgb, W, H, 254, 12, 294, 236, 20, 24, 32, 72, 82, 98);
     drawText(rgb, W, H, 268, 24, "SPRINT", 2, 160, 172, 188);
-    drawText(rgb, W, H, 372, 24, "LAST", 2, 160, 172, 188);
-    drawText(rgb, W, H, 464, 24, "BEST", 2, 95, 225, 135);
+    drawText(rgb, W, H, 366, 24, et ? "VIIM." : "LAST", 2, 160, 172, 188);
+    drawText(rgb, W, H, 458, 24, et ? "PARIM" : "BEST", 2, 95, 225, 135);
     fillRect(rgb, W, H, 264, 44, 274, 1, 60, 68, 82);
 
     struct Row { const char* label; double last; double best; };
@@ -471,7 +472,7 @@ static void drawCircleRing(uint8_t* rgb, int W, int H, int cx, int cy, int rad, 
 }
 
 /* 4. Sport & Turbo M-Style PNG (560x260): Large Boost Bar + Oil/Coolant + G-Force Ball */
-static unsigned renderSportTurboPng(const SportDashData& s, uint8_t* outPng) {
+static unsigned renderSportTurboPng(const SportDashData& s, uint8_t* outPng, bool et = false) {
     static uint8_t rgb[kMaxW * kMaxH * 3];
     const int W = 560, H = 260;
     drawBox(rgb, W, H, 0, 0, W, H, 12, 14, 18, 62, 70, 82);
@@ -483,7 +484,7 @@ static unsigned renderSportTurboPng(const SportDashData& s, uint8_t* outPng) {
 
     /* Left: Large Boost Gauge Card */
     drawBox(rgb, W, H, 12, 16, 316, 132, 20, 24, 32, 72, 82, 98);
-    drawText(rgb, W, H, 26, 28, "TURBO BOOST", 2, 165, 178, 195);
+    drawText(rgb, W, H, 26, 28, et ? "TURBO ROHK" : "TURBO BOOST", 2, 165, 178, 195);
     char buf[48];
     snprintf(buf, sizeof(buf), "%.2F BAR", s.boostBar);
     drawText(rgb, W, H, 26, 56, buf, 4, 100, 225, 255);
@@ -506,9 +507,9 @@ static unsigned renderSportTurboPng(const SportDashData& s, uint8_t* outPng) {
 
     /* Bottom-Left: Oil / Coolant / Live Fuel strip */
     drawBox(rgb, W, H, 12, 158, 316, 90, 20, 24, 32, 72, 82, 98);
-    drawText(rgb, W, H, 26, 170, "OIL", 2, 155, 165, 180);
-    drawText(rgb, W, H, 128, 170, "COOLANT", 2, 155, 165, 180);
-    drawText(rgb, W, H, 242, 170, "FUEL", 2, 155, 165, 180);
+    drawText(rgb, W, H, 26, 170, et ? "OLI" : "OIL", 2, 155, 165, 180);
+    drawText(rgb, W, H, 124, 170, et ? "JAHUTUS" : "COOLANT", 2, 155, 165, 180);
+    drawText(rgb, W, H, 242, 170, et ? "KUTUS" : "FUEL", 2, 155, 165, 180);
     snprintf(buf, sizeof(buf), "%.0FC", s.oilC);
     drawText(rgb, W, H, 26, 198, buf, 3, 245, 175, 55);
     snprintf(buf, sizeof(buf), "%.0FC", s.coolantC);
@@ -518,7 +519,7 @@ static unsigned renderSportTurboPng(const SportDashData& s, uint8_t* outPng) {
 
     /* Right: Longitudinal G-Meter Target */
     drawBox(rgb, W, H, 340, 16, 208, 232, 20, 24, 32, 72, 82, 98);
-    drawText(rgb, W, H, 378, 28, "G-METER", 2, 165, 178, 195);
+    drawText(rgb, W, H, 378, 28, et ? "G-MEETER" : "G-METER", 2, 165, 178, 195);
 
     const int cx = 444, cy = 128;
     drawCircleRing(rgb, W, H, cx, cy, 64, 72, 82, 98);
@@ -547,14 +548,14 @@ struct InjectorDashData {
 };
 
 /* 5. N47 (4-cyl) / N57 (6-cyl) Injector Smooth-Running Corrections PNG (560x260) */
-static unsigned renderInjectorsPng(const InjectorDashData& d, uint8_t* outPng) {
+static unsigned renderInjectorsPng(const InjectorDashData& d, uint8_t* outPng, bool et = false) {
     static uint8_t rgb[kMaxW * kMaxH * 3];
     const int W = 560, H = 260;
     drawBox(rgb, W, H, 0, 0, W, H, 12, 14, 18, 62, 70, 82);
 
     int nCyl = (d.cylCount == 6) ? 6 : 4;
     char buf[48];
-    snprintf(buf, sizeof(buf), "INJECTOR CORRECTIONS (%d-CYL)", nCyl);
+    snprintf(buf, sizeof(buf), et ? "PIHUSTID (%d-SIL) MG/HUB" : "INJECTORS (%d-CYL) MG/HUB", nCyl);
     drawText(rgb, W, H, 16, 16, buf, 2, 235, 240, 248);
 
     double maxAbs = 0.0;
@@ -564,13 +565,13 @@ static unsigned renderInjectorsPng(const InjectorDashData& d, uint8_t* outPng) {
     }
     if (!d.udsOk) {
         drawBox(rgb, W, H, 404, 10, 142, 22, 50, 54, 64, 110, 118, 132);
-        drawText(rgb, W, H, 418, 16, "UDS WAITING", 2, 200, 208, 220);
+        drawText(rgb, W, H, 418, 16, et ? "UDS OOTEL" : "UDS WAITING", 2, 200, 208, 220);
     } else if (maxAbs < 1.5) {
         drawBox(rgb, W, H, 424, 10, 122, 22, 28, 115, 62, 72, 215, 125);
-        drawText(rgb, W, H, 444, 16, "ALL OK", 2, 235, 255, 240);
+        drawText(rgb, W, H, 444, 16, et ? "KOIK OK" : "ALL OK", 2, 235, 255, 240);
     } else {
-        drawBox(rgb, W, H, 406, 10, 140, 22, 185, 95, 22, 255, 175, 70);
-        drawText(rgb, W, H, 420, 16, "CHECK INJ!", 2, 255, 255, 255);
+        drawBox(rgb, W, H, 402, 10, 144, 22, 185, 95, 22, 255, 175, 70);
+        drawText(rgb, W, H, 414, 16, et ? "KONTROLLI!" : "CHECK INJ!", 2, 255, 255, 255);
     }
 
     /* Bipolar chart area: +3.0 at top, 0.0 in middle, -3.0 at bottom */
@@ -631,28 +632,28 @@ struct BatteryDashData {
 };
 
 /* 6. Battery & IBS Alternator Monitor PNG (560x260) */
-static unsigned renderBatteryIbsPng(const BatteryDashData& b, uint8_t* outPng) {
+static unsigned renderBatteryIbsPng(const BatteryDashData& b, uint8_t* outPng, bool et = false) {
     static uint8_t rgb[kMaxW * kMaxH * 3];
     const int W = 560, H = 260;
     drawBox(rgb, W, H, 0, 0, W, H, 12, 14, 18, 62, 70, 82);
 
     /* Top Battery Graphic + SoC % */
     drawBox(rgb, W, H, 12, 12, 536, 114, 20, 24, 32, 72, 82, 98);
-    drawText(rgb, W, H, 26, 24, "BATTERY / IBS", 2, 235, 240, 248);
+    drawText(rgb, W, H, 26, 24, et ? "AKU / IBS" : "BATTERY / IBS", 2, 235, 240, 248);
 
     /* Charging / Idle / Low badge */
     if (!b.udsOk) {
         drawBox(rgb, W, H, 386, 20, 148, 24, 50, 54, 64, 110, 118, 132);
-        drawText(rgb, W, H, 400, 27, "UDS WAITING", 2, 200, 208, 220);
+        drawText(rgb, W, H, 400, 27, et ? "UDS OOTEL" : "UDS WAITING", 2, 200, 208, 220);
     } else if (b.voltageV >= 13.4) {
         drawBox(rgb, W, H, 400, 20, 134, 24, 28, 115, 62, 72, 215, 125);
-        drawText(rgb, W, H, 414, 27, "CHARGING", 2, 235, 255, 240);
+        drawText(rgb, W, H, 414, 27, et ? "LAEB" : "CHARGING", 2, 235, 255, 240);
     } else if (b.voltageV < 11.9) {
         drawBox(rgb, W, H, 400, 20, 134, 24, 185, 38, 28, 255, 100, 80);
-        drawText(rgb, W, H, 412, 27, "LOW BATT!", 2, 255, 255, 255);
+        drawText(rgb, W, H, 412, 27, et ? "AKU TUHI!" : "LOW BATT!", 2, 255, 255, 255);
     } else {
         drawBox(rgb, W, H, 396, 20, 138, 24, 42, 78, 128, 95, 165, 235);
-        drawText(rgb, W, H, 408, 27, "DISCHARGE", 2, 235, 245, 255);
+        drawText(rgb, W, H, 408, 27, et ? "TUHJENEB" : "DISCHARGE", 2, 235, 245, 255);
     }
 
     /* Large battery bar icon */
@@ -676,17 +677,17 @@ static unsigned renderBatteryIbsPng(const BatteryDashData& b, uint8_t* outPng) {
 
     /* Bottom 3 Telemetry Tiles: Voltage / Current / Battery Temp */
     drawBox(rgb, W, H, 12, 138, 172, 110, 20, 24, 32, 72, 82, 98);
-    drawText(rgb, W, H, 26, 152, "VOLTAGE", 2, 160, 172, 188);
+    drawText(rgb, W, H, 26, 152, et ? "PINGE" : "VOLTAGE", 2, 160, 172, 188);
     if (b.udsOk) snprintf(buf, sizeof(buf), "%.2FV", b.voltageV); else snprintf(buf, sizeof(buf), "--.-V");
     drawText(rgb, W, H, 24, 186, buf, 3, 95, 225, 145);
 
     drawBox(rgb, W, H, 194, 138, 172, 110, 20, 24, 32, 72, 82, 98);
-    drawText(rgb, W, H, 208, 152, "CURRENT", 2, 160, 172, 188);
+    drawText(rgb, W, H, 208, 152, et ? "VOOL" : "CURRENT", 2, 160, 172, 188);
     if (b.udsOk) snprintf(buf, sizeof(buf), "%+.1FA", b.currentA); else snprintf(buf, sizeof(buf), "--.-A");
     drawText(rgb, W, H, 204, 186, buf, 3, 100, 225, 255);
 
     drawBox(rgb, W, H, 376, 138, 172, 110, 20, 24, 32, 72, 82, 98);
-    drawText(rgb, W, H, 390, 152, "BATT TEMP", 2, 160, 172, 188);
+    drawText(rgb, W, H, 390, 152, et ? "AKU TEMP" : "BATT TEMP", 2, 160, 172, 188);
     if (b.udsOk) snprintf(buf, sizeof(buf), "%.0F C", b.tempC); else snprintf(buf, sizeof(buf), "-- C");
     drawText(rgb, W, H, 392, 186, buf, 3, 245, 175, 55);
 
@@ -705,40 +706,43 @@ struct DtcDashData {
     DtcItem items[6];
 };
 
-/* 7. Read-Only UDS 0x19 02 DTC Fault Reader Card PNG (560x260) */
-static unsigned renderDtcPng(const DtcDashData& d, uint8_t* outPng) {
+/* 7. Read-Only UDS 0x19 02 DTC Fault Reader Card PNG (560x260) with Offline EN/ET Descriptions */
+static unsigned renderDtcPng(const DtcDashData& d, uint8_t* outPng, bool et = false) {
     static uint8_t rgb[kMaxW * kMaxH * 3];
     const int W = 560, H = 260;
     drawBox(rgb, W, H, 0, 0, W, H, 12, 14, 18, 62, 70, 82);
 
-    drawText(rgb, W, H, 16, 16, "FAULT CODES (DDE + EGS)", 2, 235, 240, 248);
+    drawText(rgb, W, H, 16, 14, et ? "VEAKOODID (DDE + EGS)" : "FAULT CODES (DDE + EGS)", 2, 235, 240, 248);
 
     char buf[64];
     if (!d.scanned) {
-        drawBox(rgb, W, H, 16, 52, 528, 192, 20, 24, 32, 72, 82, 98);
-        drawText(rgb, W, H, 96, 126, "PRESS SCAN FAULT CODES", 2, 175, 185, 200);
-        drawText(rgb, W, H, 130, 154, "100% READ-ONLY UDS 0X19", 2, 120, 135, 155);
+        drawBox(rgb, W, H, 16, 48, 528, 196, 20, 24, 32, 72, 82, 98);
+        drawText(rgb, W, H, 76, 122, et ? "VAJUTA SKANNI VEAKOODE" : "PRESS SCAN FAULT CODES", 2, 175, 185, 200);
+        drawText(rgb, W, H, 118, 152, "100% READ-ONLY UDS 0X19", 2, 120, 135, 155);
     } else if (d.count == 0) {
-        drawBox(rgb, W, H, 16, 52, 528, 192, 22, 68, 42, 72, 215, 125);
-        drawText(rgb, W, H, 118, 114, "0 FAULTS FOUND!", 3, 235, 255, 242);
-        drawText(rgb, W, H, 112, 158, "DDE 0X12 + EGS 0X18 CLEAN", 2, 185, 240, 205);
+        drawBox(rgb, W, H, 16, 48, 528, 196, 22, 68, 42, 72, 215, 125);
+        drawText(rgb, W, H, 118, 114, et ? "0 VEAKOODI!" : "0 FAULTS FOUND!", 3, 235, 255, 242);
+        drawText(rgb, W, H, 112, 158, et ? "DDE 0X12 + EGS 0X18 PUHAS" : "DDE 0X12 + EGS 0X18 CLEAN", 2, 185, 240, 205);
     } else {
-        snprintf(buf, sizeof(buf), "%d FAULT%s", d.count, d.count == 1 ? "" : "S");
-        drawBox(rgb, W, H, 420, 10, 126, 22, 185, 38, 28, 255, 100, 80);
-        drawText(rgb, W, H, 434, 16, buf, 2, 255, 255, 255);
+        if (et) snprintf(buf, sizeof(buf), "%d VIGA", d.count);
+        else snprintf(buf, sizeof(buf), "%d FAULT%s", d.count, d.count == 1 ? "" : "S");
+        drawBox(rgb, W, H, 420, 8, 126, 24, 185, 38, 28, 255, 100, 80);
+        drawText(rgb, W, H, 434, 15, buf, 2, 255, 255, 255);
 
-        int shown = d.count > 6 ? 6 : d.count;
+        /* Up to 4 rich 2-line fault cards (48px each) showing ECU + hex code + translated description */
+        int shown = d.count > 4 ? 4 : d.count;
         for (int i = 0; i < shown; ++i) {
-            int ry = 46 + i * 34;
+            int ry = 42 + i * 52;
             bool active = (d.items[i].status & 0x01) != 0;
-            drawBox(rgb, W, H, 16, ry, 528, 28, 24, 28, 38, active ? 220 : 80, active ? 75 : 90, active ? 60 : 108);
-            drawText(rgb, W, H, 28, ry + 9, d.items[i].ecu, 2, 100, 225, 255);
-            snprintf(buf, sizeof(buf), "0X%06X", (unsigned)(d.items[i].code & 0xFFFFFFu));
-            drawText(rgb, W, H, 106, ry + 9, buf, 2, 245, 248, 252);
-            snprintf(buf, sizeof(buf), "ST:%02X", (unsigned)d.items[i].status);
-            drawText(rgb, W, H, 260, ry + 9, buf, 2, 170, 180, 195);
-            drawText(rgb, W, H, 420, ry + 9, active ? "ACTIVE" : "STORED", 2,
+            drawBox(rgb, W, H, 16, ry, 528, 46, 24, 28, 38, active ? 220 : 80, active ? 75 : 90, active ? 60 : 108);
+            drawText(rgb, W, H, 26, ry + 7, d.items[i].ecu, 2, 100, 225, 255);
+            snprintf(buf, sizeof(buf), "%06X", (unsigned)(d.items[i].code & 0xFFFFFFu));
+            drawText(rgb, W, H, 96, ry + 7, buf, 2, 245, 248, 252);
+            const char* stLbl = active ? (et ? "AKTIIVNE" : "ACTIVE") : (et ? "SALVEST." : "STORED");
+            drawText(rgb, W, H, 412, ry + 7, stLbl, 2,
                      active ? 255 : 245, active ? 105 : 185, active ? 90 : 75);
+            const char* desc = ds_dtc::lookup(d.items[i].code, et);
+            drawText(rgb, W, H, 26, ry + 26, desc, 2, 215, 225, 240);
         }
     }
 

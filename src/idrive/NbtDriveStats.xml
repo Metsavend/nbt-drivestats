@@ -11,6 +11,7 @@
       <hmiAction id="15" target="60"/>
       <hmiAction id="16" target="70"/>
       <hmiAction id="17" target="80"/>
+      <raAction id="19"/>
       <raAction id="21"/>
       <raAction id="22"/>
       <raAction id="31"/>
@@ -27,6 +28,7 @@
       <textIdModel id="106" textId="106" preinst="false"/>
       <textIdModel id="107" textId="107" preinst="false"/>
       <textIdModel id="108" textId="108" preinst="false"/>
+      <raBoolModel id="109"/>
       <raDataModel id="103"/>
 
       <textIdModel id="200" textId="200" preinst="false"/>
@@ -68,6 +70,7 @@
           <button id="115" action="15" model="106" text="Injectors (N47 / N57)"/>
           <button id="116" action="16" model="107" text="Battery &amp; IBS"/>
           <button id="117" action="17" model="108" text="Fault Codes (DTC Reader)"/>
+          <checkbox id="118" action="19" model="109" text="Eesti keel (Estonian)"/>
         </components>
       </hmiState>
 
@@ -129,6 +132,7 @@
               <property id="10" value="260"/>
             </properties>
           </image>
+          <button id="516" action="31" model="307" text="Refresh UDS Now"/>
         </components>
       </hmiState>
 
@@ -143,6 +147,7 @@
               <property id="10" value="260"/>
             </properties>
           </image>
+          <button id="616" action="31" model="307" text="Refresh UDS Now"/>
         </components>
       </hmiState>
 
@@ -157,6 +162,7 @@
               <property id="10" value="260"/>
             </properties>
           </image>
+          <button id="716" action="31" model="307" text="Refresh UDS Now"/>
         </components>
       </hmiState>
 
