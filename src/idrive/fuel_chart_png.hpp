@@ -11,6 +11,8 @@
 #include <stdio.h>
 #include <string.h>
 #include "bmw_dtc_db.hpp"
+#include "smooth_font.hpp"
+#include "xray_bg_f11.hpp"
 
 namespace ds_chart {
 
@@ -791,156 +793,136 @@ struct CarXrayData {
     bool battOk;
 };
 
-/* 8. BMW F11 Top-Down Wireframe X-Ray Live Overview PNG (560x260) */
+static void blendRect(uint8_t* rgb, int W, int H, int x, int y, int w, int h,
+                      uint8_t r, uint8_t g, uint8_t b, uint8_t alpha) {
+    for (int j = y; j < y + h; ++j)
+        for (int i = x; i < x + w; ++i)
+            ds_font::blendPx(rgb, W, H, i, j, r, g, b, alpha);
+}
+
+static void drawSmoothGlassBox(uint8_t* rgb, int W, int H, int x, int y, int w, int h,
+                               uint8_t fr, uint8_t fg, uint8_t fb, uint8_t fa,
+                               uint8_t br, uint8_t bg, uint8_t bb, uint8_t ba) {
+    blendRect(rgb, W, H, x + 1, y + 1, w - 2, h - 2, fr, fg, fb, fa);
+    blendRect(rgb, W, H, x + 1, y, w - 2, 1, br, bg, bb, ba);
+    blendRect(rgb, W, H, x + 1, y + h - 1, w - 2, 1, br, bg, bb, ba);
+    blendRect(rgb, W, H, x, y + 1, 1, h - 2, br, bg, bb, ba);
+    blendRect(rgb, W, H, x + w - 1, y + 1, 1, h - 2, br, bg, bb, ba);
+}
+
+/* 8. BMW F11 Top-Down Photorealistic X-Ray Live Overview PNG (560x260) */
 static unsigned renderCarXrayPng(const CarXrayData& x, uint8_t* outPng, bool et = false) {
     static uint8_t rgb[kMaxW * kMaxH * 3];
     const int W = 560, H = 260;
-    drawBox(rgb, W, H, 0, 0, W, H, 10, 12, 16, 56, 66, 80);
 
-    /* Subtle dark header strip */
-    drawText(rgb, W, H, 14, 10, et ? "BMW F11 RONTGENVAADE" : "BMW F11 X-RAY OVERVIEW", 2, 225, 235, 248);
+    /* 1. Blit photorealistic BMW F11 Touring top-down X-Ray background */
+    ds_bg::blitF11XrayBg(rgb, W * H);
+
+    /* Subtle top header bar */
     char buf[48];
-    snprintf(buf, sizeof(buf), "%s %.0FC", et ? "VALI" : "EXT", x.extC);
-    drawText(rgb, W, H, 290, 10, buf, 2, 130, 185, 230);
+    ds_font::drawSmoothText(rgb, W, H, 14, 18, et ? "BMW F11 RONTGEN" : "BMW F11 X-RAY", 12, 175, 195, 220);
+    snprintf(buf, sizeof(buf), "%s %.0f C", et ? "VALI" : "EXT", x.extC);
+    ds_font::drawSmoothText(rgb, W, H, 210, 18, buf, 12, 130, 195, 245);
     if (x.rangeKm > 0.5) {
-        snprintf(buf, sizeof(buf), "%.0FKM", x.rangeKm);
-        drawText(rgb, W, H, 456, 10, buf, 2, 245, 175, 55);
+        snprintf(buf, sizeof(buf), "%.0f km", x.rangeKm);
+        ds_font::drawSmoothText(rgb, W, H, 330, 18, buf, 12, 245, 180, 65);
     }
 
-    /* --- Top-down BMW F11 Touring wireframe silhouette (front=left x=26, rear=right x=402, center y=138) --- */
-    const uint8_t wr = 88, wg = 116, wb = 148;
-    const uint8_t dr = 42, dg = 56, db = 74;
+    /* Helper: subtle dark halo behind numbers for 100% contrast over wireframe lines */
+    /* 1. Front Engine Bay: Coolant (top) & Oil (bottom) */
+    uint8_t cr = (x.coolantC > 100.0) ? 255 : (x.coolantC >= 65.0 ? 245 : 105);
+    uint8_t cg = (x.coolantC > 100.0) ? 85  : (x.coolantC >= 65.0 ? 250 : 205);
+    uint8_t cb = (x.coolantC > 100.0) ? 75  : (x.coolantC >= 65.0 ? 255 : 255);
+    blendRect(rgb, W, H, 76, 76, 64, 42, 0, 0, 0, 145);
+    ds_font::drawSmoothCentered(rgb, W, H, 108, 79, et ? "VESI" : "COOL", 12, 165, 185, 205);
+    snprintf(buf, sizeof(buf), "%.0fC", x.coolantC);
+    ds_font::drawSmoothCentered(rgb, W, H, 108, 93, buf, 18, cr, cg, cb);
 
-    /* Outer body contour (front bumper -> hood -> mirrors -> flanks -> touring D-pillar -> rear bumper) */
-    static const int kBody[] = {
-        28,118,  34,94,   54,76,   96,68,   152,66,  240,66,  330,68,  382,74,  398,92,
-        402,116, 402,160, 398,184, 382,202, 330,208, 240,210, 152,210, 96,208,  54,200,
-        34,182,  28,158
-    };
-    drawPolyWire(rgb, W, H, kBody, 20, true, wr, wg, wb);
+    uint8_t or_ = (x.oilC > 115.0) ? 255 : (x.oilC >= 70.0 ? 245 : 250);
+    uint8_t og  = (x.oilC > 115.0) ? 85  : (x.oilC >= 70.0 ? 250 : 195);
+    uint8_t ob  = (x.oilC > 115.0) ? 75  : (x.oilC >= 70.0 ? 255 : 85);
+    blendRect(rgb, W, H, 76, 134, 64, 42, 0, 0, 0, 145);
+    ds_font::drawSmoothCentered(rgb, W, H, 108, 137, et ? "OLI" : "OIL", 12, 165, 185, 205);
+    snprintf(buf, sizeof(buf), "%.0fC", x.oilC);
+    ds_font::drawSmoothCentered(rgb, W, H, 108, 151, buf, 18, or_, og, ob);
 
-    /* Double-line inner contour for crisp CAD look */
-    static const int kInner[] = {
-        36,120,  42,98,   62,82,   100,74,  376,80,  392,98,  394,178, 376,196, 100,202, 62,194, 42,178, 36,156
-    };
-    drawPolyWire(rgb, W, H, kInner, 12, true, dr, dg, db);
-
-    /* BMW Kidney grille + headlights (left nose) */
-    drawBox(rgb, W, H, 26, 122, 6, 14, 18, 24, 32, 125, 165, 210);
-    drawBox(rgb, W, H, 26, 140, 6, 14, 18, 24, 32, 125, 165, 210);
-    drawLineSeg(rgb, W, H, 32, 96, 50, 82, 150, 210, 255);
-    drawLineSeg(rgb, W, H, 32, 180, 50, 194, 150, 210, 255);
-
-    /* Taillights (right rear) */
-    drawLineSeg(rgb, W, H, 396, 86, 402, 106, 220, 55, 45);
-    drawLineSeg(rgb, W, H, 396, 190, 402, 170, 220, 55, 45);
-
-    /* Side mirrors */
-    static const int kMirL[] = {132,66, 142,50, 154,54, 148,66};
-    static const int kMirR[] = {132,210, 142,226, 154,222, 148,210};
-    drawPolyWire(rgb, W, H, kMirL, 4, true, wr, wg, wb);
-    drawPolyWire(rgb, W, H, kMirR, 4, true, wr, wg, wb);
-
-    /* 4 Wheel arches (front left/right, rear left/right) */
-    drawBox(rgb, W, H, 68, 56, 52, 12, 18, 22, 30, 105, 130, 160);
-    drawBox(rgb, W, H, 68, 208, 52, 12, 18, 22, 30, 105, 130, 160);
-    drawBox(rgb, W, H, 294, 56, 52, 12, 18, 22, 30, 105, 130, 160);
-    drawBox(rgb, W, H, 294, 208, 52, 12, 18, 22, 30, 105, 130, 160);
-
-    /* Hood V-creases, windshield, roof greenhouse, rear touring glass */
-    drawLineSeg(rgb, W, H, 44, 114, 134, 96, dr, dg, db);
-    drawLineSeg(rgb, W, H, 44, 162, 134, 180, dr, dg, db);
-    static const int kWind[] = {134,86, 172,92, 172,184, 134,190};
-    drawPolyWire(rgb, W, H, kWind, 4, true, 68, 92, 122);
-    static const int kRoof[] = {172,92, 344,94, 344,182, 172,184};
-    drawPolyWire(rgb, W, H, kRoof, 4, true, dr, dg, db);
-    static const int kRearG[] = {344,94, 384,88, 384,188, 344,182};
-    drawPolyWire(rgb, W, H, kRearG, 4, true, 68, 92, 122);
-
-    /* Exhaust pipe line under car -> DPF -> rear */
-    drawLineSeg(rgb, W, H, 174, 164, 212, 164, 95, 52, 44);
-    drawLineSeg(rgb, W, H, 298, 164, 396, 182, 95, 52, 44);
-
-    /* --- Live Telemetry Nodes overlaid on car zones --- */
-    /* 1. Front Engine Bay: Coolant + Oil */
-    uint8_t cr = (x.coolantC > 100.0) ? 255 : (x.coolantC >= 65.0 ? 75 : 85);
-    uint8_t cg = (x.coolantC > 100.0) ? 80  : (x.coolantC >= 65.0 ? 225 : 185);
-    uint8_t cb = (x.coolantC > 100.0) ? 70  : (x.coolantC >= 65.0 ? 120 : 255);
-    drawText(rgb, W, H, 54, 102, et ? "VESI" : "COOL", 1, 150, 165, 185);
-    snprintf(buf, sizeof(buf), "%.0FC", x.coolantC);
-    drawText(rgb, W, H, 50, 114, buf, 2, cr, cg, cb);
-
-    uint8_t or_ = (x.oilC > 115.0) ? 255 : (x.oilC >= 70.0 ? 75 : 245);
-    uint8_t og  = (x.oilC > 115.0) ? 80  : (x.oilC >= 70.0 ? 225 : 180);
-    uint8_t ob  = (x.oilC > 115.0) ? 70  : (x.oilC >= 70.0 ? 120 : 60);
-    drawText(rgb, W, H, 54, 142, et ? "OLI" : "OIL", 1, 150, 165, 185);
-    snprintf(buf, sizeof(buf), "%.0FC", x.oilC);
-    drawText(rgb, W, H, 50, 154, buf, 2, or_, og, ob);
-
-    /* 2. Gearbox / Mid-Front: ATF + Boost */
-    drawText(rgb, W, H, 128, 102, et ? "KAST" : "ATF", 1, 150, 165, 185);
-    if (x.egsOilC > -20.0) snprintf(buf, sizeof(buf), "%.0FC", x.egsOilC);
+    /* 2. Mid-Front / Gearbox: ATF & Boost */
+    blendRect(rgb, W, H, 152, 76, 68, 42, 0, 0, 0, 145);
+    ds_font::drawSmoothCentered(rgb, W, H, 186, 79, et ? "KAST" : "ATF", 12, 165, 185, 205);
+    if (x.egsOilC > -20.0) snprintf(buf, sizeof(buf), "%.0fC", x.egsOilC);
     else snprintf(buf, sizeof(buf), "--C");
-    drawText(rgb, W, H, 124, 114, buf, 2, 110, 210, 255);
+    ds_font::drawSmoothCentered(rgb, W, H, 186, 93, buf, 18, 125, 215, 255);
 
-    drawText(rgb, W, H, 128, 142, et ? "ROHK" : "BOOST", 1, 150, 165, 185);
-    if (x.udsOk) snprintf(buf, sizeof(buf), "%.1FB", x.boostBar);
+    blendRect(rgb, W, H, 152, 134, 68, 42, 0, 0, 0, 145);
+    ds_font::drawSmoothCentered(rgb, W, H, 186, 137, et ? "ROHK" : "BOOST", 12, 165, 185, 205);
+    if (x.udsOk) snprintf(buf, sizeof(buf), "%.1fB", x.boostBar);
     else snprintf(buf, sizeof(buf), "--B");
-    drawText(rgb, W, H, 124, 154, buf, 2, 245, 175, 55);
+    ds_font::drawSmoothCentered(rgb, W, H, 186, 151, buf, 18, 250, 185, 65);
 
-    /* 3. Underbody Center: DPF Soot pill (glowing red/amber/green like reference!) */
+    /* 3. Center Underbody: Glowing translucent DPF Soot Pill */
     bool dpfHot = x.regenActive || (x.udsOk && x.sootG >= 40.0);
     bool dpfWarn = !dpfHot && (x.udsOk && x.sootG >= 25.0);
-    uint8_t pfr = dpfHot ? 82 : (dpfWarn ? 74 : 20);
-    uint8_t pfg = dpfHot ? 18 : (dpfWarn ? 52 : 52);
-    uint8_t pfb = dpfHot ? 18 : (dpfWarn ? 16 : 34);
-    uint8_t pbr = dpfHot ? 255 : (dpfWarn ? 245 : 70);
-    uint8_t pbg = dpfHot ? 75  : (dpfWarn ? 175 : 215);
-    uint8_t pbb = dpfHot ? 65  : (dpfWarn ? 50  : 120);
-    drawBox(rgb, W, H, 212, 144, 86, 40, pfr, pfg, pfb, pbr, pbg, pbb);
-    drawText(rgb, W, H, 220, 149, x.regenActive ? "DPF REGEN!" : "DPF", 1, 215, 225, 238);
-    if (x.udsOk) snprintf(buf, sizeof(buf), "%.0FG", x.sootG);
-    else snprintf(buf, sizeof(buf), "--G");
-    drawText(rgb, W, H, 220, 161, buf, 2, 255, 255, 255);
+    uint8_t pfr = dpfHot ? 145 : (dpfWarn ? 135 : 22);
+    uint8_t pfg = dpfHot ? 20  : (dpfWarn ? 82  : 95);
+    uint8_t pfb = dpfHot ? 20  : (dpfWarn ? 15  : 55);
+    uint8_t pbr = dpfHot ? 255 : (dpfWarn ? 250 : 80);
+    uint8_t pbg = dpfHot ? 80  : (dpfWarn ? 185 : 230);
+    uint8_t pbb = dpfHot ? 70  : (dpfWarn ? 55  : 135);
+    /* Soft outer glow */
+    blendRect(rgb, W, H, 228, 142, 92, 50, pfr, pfg, pfb, 55);
+    drawSmoothGlassBox(rgb, W, H, 232, 146, 84, 42, pfr, pfg, pfb, 185, pbr, pbg, pbb, 230);
+    ds_font::drawSmoothCentered(rgb, W, H, 274, 149, x.regenActive ? "DPF REGEN!" : "DPF", 12, 235, 240, 248);
+    if (x.udsOk) snprintf(buf, sizeof(buf), "%.0f g", x.sootG);
+    else snprintf(buf, sizeof(buf), "-- g");
+    ds_font::drawSmoothCentered(rgb, W, H, 274, 163, buf, 18, 255, 255, 255);
 
-    /* Exhaust temp right below rear-bottom */
-    drawText(rgb, W, H, 286, 228, et ? "SUMMUTI" : "EXHAUST", 1, 165, 175, 190);
-    if (x.udsOk) snprintf(buf, sizeof(buf), "%.0FC", x.dpfTempC);
-    else snprintf(buf, sizeof(buf), "--C");
-    drawText(rgb, W, H, 344, 224, buf, 2, 255, 160, 75);
-
-    /* 4. Trunk / Rear: Battery SoC % + Voltage */
-    uint8_t br = (!x.battOk || x.socPct >= 75.0) ? 75 : (x.socPct >= 55.0 ? 245 : 255);
-    uint8_t bg = (!x.battOk || x.socPct >= 75.0) ? 225 : (x.socPct >= 55.0 ? 180 : 75);
-    uint8_t bb = (!x.battOk || x.socPct >= 75.0) ? 120 : (x.socPct >= 55.0 ? 55 : 65);
-    drawText(rgb, W, H, 316, 102, et ? "AKU" : "BATT", 1, 150, 165, 185);
-    if (x.battOk) snprintf(buf, sizeof(buf), "%.0F%%", x.socPct);
+    /* 4. Rear Trunk: Battery SoC % + Voltage */
+    uint8_t br = (!x.battOk || x.socPct >= 75.0) ? 95  : (x.socPct >= 55.0 ? 250 : 255);
+    uint8_t bg = (!x.battOk || x.socPct >= 75.0) ? 235 : (x.socPct >= 55.0 ? 190 : 85);
+    uint8_t bb = (!x.battOk || x.socPct >= 75.0) ? 140 : (x.socPct >= 55.0 ? 60  : 75);
+    blendRect(rgb, W, H, 326, 94, 72, 62, 0, 0, 0, 150);
+    ds_font::drawSmoothCentered(rgb, W, H, 362, 97, et ? "AKU" : "BATT", 12, 165, 185, 205);
+    if (x.battOk) snprintf(buf, sizeof(buf), "%.0f%%", x.socPct);
     else snprintf(buf, sizeof(buf), "--%%");
-    drawText(rgb, W, H, 312, 114, buf, 2, br, bg, bb);
-    if (x.battV > 5.0) snprintf(buf, sizeof(buf), "%.1FV", x.battV);
+    ds_font::drawSmoothCentered(rgb, W, H, 362, 112, buf, 18, br, bg, bb);
+    if (x.battV > 5.0) snprintf(buf, sizeof(buf), "%.1fV", x.battV);
     else snprintf(buf, sizeof(buf), "--V");
-    drawText(rgb, W, H, 312, 140, buf, 2, 210, 220, 235);
+    ds_font::drawSmoothCentered(rgb, W, H, 362, 136, buf, 12, 205, 220, 235);
 
-    /* --- Right Panel: Compact G-Force Meter (cx=486, cy=136) --- */
-    const int gx = 486, gy = 136;
-    drawCircleRing(rgb, W, H, gx, gy, 54, 48, 58, 72);
-    drawCircleRing(rgb, W, H, gx, gy, 28, 36, 44, 56);
-    fillRect(rgb, W, H, gx - 54, gy, 108, 1, 40, 48, 60);
-    fillRect(rgb, W, H, gx, gy - 54, 1, 108, 40, 48, 60);
-    drawText(rgb, W, H, gx - 16, gy - 66, "ACCEL", 1, 145, 158, 175);
-    drawText(rgb, W, H, gx - 16, gy + 60, "BRAKE", 1, 145, 158, 175);
-    drawText(rgb, W, H, gx - 64, gy - 3, "L", 1, 145, 158, 175);
-    drawText(rgb, W, H, gx + 58, gy - 3, "R", 1, 145, 158, 175);
+    /* 5. Exhaust Temp below rear right */
+    ds_font::drawSmoothText(rgb, W, H, 272, 232, et ? "SUMMUTI" : "EXHAUST", 12, 155, 170, 190);
+    if (x.udsOk) snprintf(buf, sizeof(buf), "%.0f C", x.dpfTempC);
+    else snprintf(buf, sizeof(buf), "-- C");
+    ds_font::drawSmoothText(rgb, W, H, 338, 226, buf, 18, 255, 165, 75);
+
+    /* 6. Right Panel: Sleek G-Force Radar (cx=490, cy=130) */
+    const int gx = 490, gy = 130;
+    drawCircleRing(rgb, W, H, gx, gy, 50, 55, 68, 86);
+    drawCircleRing(rgb, W, H, gx, gy, 25, 38, 48, 62);
+    blendRect(rgb, W, H, gx - 50, gy, 100, 1, 80, 96, 120, 140);
+    blendRect(rgb, W, H, gx, gy - 50, 1, 100, 80, 96, 120, 140);
+    ds_font::drawSmoothCentered(rgb, W, H, gx, gy - 68, "ACCEL", 12, 150, 168, 190);
+    ds_font::drawSmoothCentered(rgb, W, H, gx, gy + 54, "BRAKE", 12, 150, 168, 190);
+    ds_font::drawSmoothText(rgb, W, H, gx - 61, gy - 6, "L", 12, 150, 168, 190);
+    ds_font::drawSmoothText(rgb, W, H, gx + 55, gy - 6, "R", 12, 150, 168, 190);
 
     double gClamp = x.gLong;
     if (gClamp > 1.0) gClamp = 1.0;
     if (gClamp < -1.0) gClamp = -1.0;
-    int dotY = gy - (int)(gClamp * 48.0);
-    fillRect(rgb, W, H, gx - 5, dotY - 5, 11, 11, 255, 120, 25);
-    fillRect(rgb, W, H, gx - 3, dotY - 3, 7, 7, 255, 240, 200);
-
-    snprintf(buf, sizeof(buf), "MAX %.2FG", x.maxG);
-    drawText(rgb, W, H, 440, 224, buf, 2, 185, 198, 215);
+    int dotY = gy - (int)(gClamp * 46.0);
+    /* Glowing amber G-dot */
+    for (int dy = -9; dy <= 9; ++dy) {
+        for (int dx = -9; dx <= 9; ++dx) {
+            int d2 = dx * dx + dy * dy;
+            if (d2 <= 81) {
+                uint8_t a = (d2 <= 16) ? 255 : (uint8_t)(220 - (d2 - 16) * 3);
+                if (d2 <= 16) ds_font::blendPx(rgb, W, H, gx + dx, dotY + dy, 255, 240, 210, 255);
+                else ds_font::blendPx(rgb, W, H, gx + dx, dotY + dy, 255, 115, 20, a);
+            }
+        }
+    }
+    snprintf(buf, sizeof(buf), "MAX %.2fG", x.maxG);
+    ds_font::drawSmoothCentered(rgb, W, H, gx, 238, buf, 12, 190, 205, 225);
 
     return encodeRgbPng(rgb, W, H, outPng);
 }
