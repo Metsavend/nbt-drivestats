@@ -49,29 +49,20 @@ static int hsfz_wait_fd(int fd, int for_write, int ms)
 }
 
 /* Discover BMW ZGW/FEM gateway IP via UDP port 6811 broadcast across all active IPv4 interfaces.
+ * Binds each probe socket to the interface's own IPv4 address (required on QNX vlan0 aliases like 192.168.16.100).
  * Returns 1 if discovered and writes dotted IPv4 string into out_ip, else 0. */
 static int hsfz_discover_zgw(char* out_ip, size_t out_sz, int timeout_ms)
 {
     static const unsigned char disc_pkt[6] = {0x00, 0x00, 0x00, 0x00, 0x00, 0x11};
-    int s = socket(AF_INET, SOCK_DGRAM, 0);
-    int yes = 1;
-    struct sockaddr_in bcast, from;
-    socklen_t fromlen = sizeof(from);
-    unsigned char buf[256];
-    int r;
     struct ifaddrs* ifa = NULL;
     struct ifaddrs* p = NULL;
     unsigned int self_ips[8];
     int n_self = 0;
+    int socks[8];
+    int n_socks = 0;
+    int maxfd = -1;
+    int i, found = 0;
 
-    if (s < 0) return 0;
-    setsockopt(s, SOL_SOCKET, SO_BROADCAST, &yes, sizeof(yes));
-
-    memset(&bcast, 0, sizeof(bcast));
-    bcast.sin_family = AF_INET;
-    bcast.sin_port = htons(HSFZ_DISC_PORT);
-
-    /* Send broadcast on every UP non-loopback IPv4 interface (catches vlan0 169.254.255.255, 192.168.16.255, sta0, etc.) */
     if (getifaddrs(&ifa) == 0) {
         for (p = ifa; p != NULL; p = p->ifa_next) {
             if (!p->ifa_addr || p->ifa_addr->sa_family != AF_INET) continue;
@@ -79,37 +70,64 @@ static int hsfz_discover_zgw(char* out_ip, size_t out_sz, int timeout_ms)
             if (n_self < 8) {
                 self_ips[n_self++] = ((struct sockaddr_in*)p->ifa_addr)->sin_addr.s_addr;
             }
-            if ((p->ifa_flags & IFF_BROADCAST) && p->ifa_broadaddr && p->ifa_broadaddr->sa_family == AF_INET) {
-                bcast.sin_addr = ((struct sockaddr_in*)p->ifa_broadaddr)->sin_addr;
-                (void)sendto(s, disc_pkt, sizeof(disc_pkt), 0, (struct sockaddr*)&bcast, sizeof(bcast));
+            if (n_socks < 8 && (p->ifa_flags & IFF_BROADCAST) && p->ifa_broadaddr && p->ifa_broadaddr->sa_family == AF_INET) {
+                int s = socket(AF_INET, SOCK_DGRAM, 0);
+                int yes = 1;
+                struct sockaddr_in loc, bcast;
+                if (s < 0) continue;
+                setsockopt(s, SOL_SOCKET, SO_BROADCAST, &yes, sizeof(yes));
+                memset(&loc, 0, sizeof(loc));
+                loc.sin_family = AF_INET;
+                loc.sin_addr = ((struct sockaddr_in*)p->ifa_addr)->sin_addr;
+                loc.sin_port = 0;
+                if (bind(s, (struct sockaddr*)&loc, sizeof(loc)) == 0) {
+                    memset(&bcast, 0, sizeof(bcast));
+                    bcast.sin_family = AF_INET;
+                    bcast.sin_port = htons(HSFZ_DISC_PORT);
+                    bcast.sin_addr = ((struct sockaddr_in*)p->ifa_broadaddr)->sin_addr;
+                    (void)sendto(s, disc_pkt, sizeof(disc_pkt), 0, (struct sockaddr*)&bcast, sizeof(bcast));
+                    socks[n_socks++] = s;
+                    if (s > maxfd) maxfd = s;
+                } else {
+                    close(s);
+                }
             }
         }
         freeifaddrs(ifa);
     }
 
-    bcast.sin_addr.s_addr = htonl(INADDR_BROADCAST);
-    (void)sendto(s, disc_pkt, sizeof(disc_pkt), 0, (struct sockaddr*)&bcast, sizeof(bcast));
-
-    while (hsfz_wait_fd(s, 0, timeout_ms) > 0) {
-        int i, is_self = 0;
-        fromlen = sizeof(from);
-        r = (int)recvfrom(s, buf, sizeof(buf), 0, (struct sockaddr*)&from, &fromlen);
-        if (r < 6) continue;
-        for (i = 0; i < n_self; ++i) {
-            if (from.sin_addr.s_addr == self_ips[i]) { is_self = 1; break; }
-        }
-        if (is_self || from.sin_addr.s_addr == htonl(INADDR_LOOPBACK)) continue;
-        {
-            const char* ip = inet_ntoa(from.sin_addr);
-            if (ip && ip[0]) {
-                snprintf(out_ip, out_sz, "%s", ip);
-                close(s);
-                return 1;
+    if (n_socks > 0) {
+        fd_set set;
+        struct timeval tv;
+        FD_ZERO(&set);
+        for (i = 0; i < n_socks; ++i) FD_SET(socks[i], &set);
+        tv.tv_sec = timeout_ms / 1000;
+        tv.tv_usec = (timeout_ms % 1000) * 1000;
+        if (select(maxfd + 1, &set, NULL, NULL, &tv) > 0) {
+            for (i = 0; i < n_socks && !found; ++i) {
+                struct sockaddr_in from;
+                socklen_t fromlen = sizeof(from);
+                unsigned char buf[256];
+                int r, j, is_self = 0;
+                if (!FD_ISSET(socks[i], &set)) continue;
+                r = (int)recvfrom(socks[i], buf, sizeof(buf), 0, (struct sockaddr*)&from, &fromlen);
+                if (r < 6) continue;
+                for (j = 0; j < n_self; ++j) {
+                    if (from.sin_addr.s_addr == self_ips[j]) { is_self = 1; break; }
+                }
+                if (is_self || from.sin_addr.s_addr == htonl(INADDR_LOOPBACK)) continue;
+                {
+                    const char* ip = inet_ntoa(from.sin_addr);
+                    if (ip && ip[0]) {
+                        snprintf(out_ip, out_sz, "%s", ip);
+                        found = 1;
+                    }
+                }
             }
         }
     }
-    close(s);
-    return 0;
+    for (i = 0; i < n_socks; ++i) close(socks[i]);
+    return found;
 }
 
 static int hsfz_connect(const char* host, int port, int ms, char* err, size_t errsz)
