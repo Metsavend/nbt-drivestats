@@ -749,6 +749,202 @@ static unsigned renderDtcPng(const DtcDashData& d, uint8_t* outPng, bool et = fa
     return encodeRgbPng(rgb, W, H, outPng);
 }
 
+static void drawLineSeg(uint8_t* rgb, int W, int H, int x0, int y0, int x1, int y1,
+                        uint8_t r, uint8_t g, uint8_t b) {
+    int dx = x1 - x0; if (dx < 0) dx = -dx;
+    int sx = x0 < x1 ? 1 : -1;
+    int dy = y1 - y0; if (dy > 0) dy = -dy;
+    int sy = y0 < y1 ? 1 : -1;
+    int err = dx + dy;
+    for (;;) {
+        putPx(rgb, W, H, x0, y0, r, g, b);
+        if (x0 == x1 && y0 == y1) break;
+        int e2 = 2 * err;
+        if (e2 >= dy) { err += dy; x0 += sx; }
+        if (e2 <= dx) { err += dx; y0 += sy; }
+    }
+}
+
+static void drawPolyWire(uint8_t* rgb, int W, int H, const int* pts, int n, bool closed,
+                         uint8_t r, uint8_t g, uint8_t b) {
+    for (int i = 0; i + 1 < n; ++i)
+        drawLineSeg(rgb, W, H, pts[i * 2], pts[i * 2 + 1], pts[(i + 1) * 2], pts[(i + 1) * 2 + 1], r, g, b);
+    if (closed && n >= 2)
+        drawLineSeg(rgb, W, H, pts[(n - 1) * 2], pts[(n - 1) * 2 + 1], pts[0], pts[1], r, g, b);
+}
+
+struct CarXrayData {
+    double coolantC;
+    double oilC;
+    double egsOilC;
+    double extC;
+    double sootG;
+    double dpfTempC;
+    int regenActive;
+    double boostBar;
+    double socPct;
+    double battV;
+    double rangeKm;
+    double gLong;
+    double maxG;
+    bool udsOk;
+    bool battOk;
+};
+
+/* 8. BMW F11 Top-Down Wireframe X-Ray Live Overview PNG (560x260) */
+static unsigned renderCarXrayPng(const CarXrayData& x, uint8_t* outPng, bool et = false) {
+    static uint8_t rgb[kMaxW * kMaxH * 3];
+    const int W = 560, H = 260;
+    drawBox(rgb, W, H, 0, 0, W, H, 10, 12, 16, 56, 66, 80);
+
+    /* Subtle dark header strip */
+    drawText(rgb, W, H, 14, 10, et ? "BMW F11 RONTGENVAADE" : "BMW F11 X-RAY OVERVIEW", 2, 225, 235, 248);
+    char buf[48];
+    snprintf(buf, sizeof(buf), "%s %.0FC", et ? "VALI" : "EXT", x.extC);
+    drawText(rgb, W, H, 290, 10, buf, 2, 130, 185, 230);
+    if (x.rangeKm > 0.5) {
+        snprintf(buf, sizeof(buf), "%.0FKM", x.rangeKm);
+        drawText(rgb, W, H, 456, 10, buf, 2, 245, 175, 55);
+    }
+
+    /* --- Top-down BMW F11 Touring wireframe silhouette (front=left x=26, rear=right x=402, center y=138) --- */
+    const uint8_t wr = 88, wg = 116, wb = 148;
+    const uint8_t dr = 42, dg = 56, db = 74;
+
+    /* Outer body contour (front bumper -> hood -> mirrors -> flanks -> touring D-pillar -> rear bumper) */
+    static const int kBody[] = {
+        28,118,  34,94,   54,76,   96,68,   152,66,  240,66,  330,68,  382,74,  398,92,
+        402,116, 402,160, 398,184, 382,202, 330,208, 240,210, 152,210, 96,208,  54,200,
+        34,182,  28,158
+    };
+    drawPolyWire(rgb, W, H, kBody, 20, true, wr, wg, wb);
+
+    /* Double-line inner contour for crisp CAD look */
+    static const int kInner[] = {
+        36,120,  42,98,   62,82,   100,74,  376,80,  392,98,  394,178, 376,196, 100,202, 62,194, 42,178, 36,156
+    };
+    drawPolyWire(rgb, W, H, kInner, 12, true, dr, dg, db);
+
+    /* BMW Kidney grille + headlights (left nose) */
+    drawBox(rgb, W, H, 26, 122, 6, 14, 18, 24, 32, 125, 165, 210);
+    drawBox(rgb, W, H, 26, 140, 6, 14, 18, 24, 32, 125, 165, 210);
+    drawLineSeg(rgb, W, H, 32, 96, 50, 82, 150, 210, 255);
+    drawLineSeg(rgb, W, H, 32, 180, 50, 194, 150, 210, 255);
+
+    /* Taillights (right rear) */
+    drawLineSeg(rgb, W, H, 396, 86, 402, 106, 220, 55, 45);
+    drawLineSeg(rgb, W, H, 396, 190, 402, 170, 220, 55, 45);
+
+    /* Side mirrors */
+    static const int kMirL[] = {132,66, 142,50, 154,54, 148,66};
+    static const int kMirR[] = {132,210, 142,226, 154,222, 148,210};
+    drawPolyWire(rgb, W, H, kMirL, 4, true, wr, wg, wb);
+    drawPolyWire(rgb, W, H, kMirR, 4, true, wr, wg, wb);
+
+    /* 4 Wheel arches (front left/right, rear left/right) */
+    drawBox(rgb, W, H, 68, 56, 52, 12, 18, 22, 30, 105, 130, 160);
+    drawBox(rgb, W, H, 68, 208, 52, 12, 18, 22, 30, 105, 130, 160);
+    drawBox(rgb, W, H, 294, 56, 52, 12, 18, 22, 30, 105, 130, 160);
+    drawBox(rgb, W, H, 294, 208, 52, 12, 18, 22, 30, 105, 130, 160);
+
+    /* Hood V-creases, windshield, roof greenhouse, rear touring glass */
+    drawLineSeg(rgb, W, H, 44, 114, 134, 96, dr, dg, db);
+    drawLineSeg(rgb, W, H, 44, 162, 134, 180, dr, dg, db);
+    static const int kWind[] = {134,86, 172,92, 172,184, 134,190};
+    drawPolyWire(rgb, W, H, kWind, 4, true, 68, 92, 122);
+    static const int kRoof[] = {172,92, 344,94, 344,182, 172,184};
+    drawPolyWire(rgb, W, H, kRoof, 4, true, dr, dg, db);
+    static const int kRearG[] = {344,94, 384,88, 384,188, 344,182};
+    drawPolyWire(rgb, W, H, kRearG, 4, true, 68, 92, 122);
+
+    /* Exhaust pipe line under car -> DPF -> rear */
+    drawLineSeg(rgb, W, H, 174, 164, 212, 164, 95, 52, 44);
+    drawLineSeg(rgb, W, H, 298, 164, 396, 182, 95, 52, 44);
+
+    /* --- Live Telemetry Nodes overlaid on car zones --- */
+    /* 1. Front Engine Bay: Coolant + Oil */
+    uint8_t cr = (x.coolantC > 100.0) ? 255 : (x.coolantC >= 65.0 ? 75 : 85);
+    uint8_t cg = (x.coolantC > 100.0) ? 80  : (x.coolantC >= 65.0 ? 225 : 185);
+    uint8_t cb = (x.coolantC > 100.0) ? 70  : (x.coolantC >= 65.0 ? 120 : 255);
+    drawText(rgb, W, H, 54, 102, et ? "VESI" : "COOL", 1, 150, 165, 185);
+    snprintf(buf, sizeof(buf), "%.0FC", x.coolantC);
+    drawText(rgb, W, H, 50, 114, buf, 2, cr, cg, cb);
+
+    uint8_t or_ = (x.oilC > 115.0) ? 255 : (x.oilC >= 70.0 ? 75 : 245);
+    uint8_t og  = (x.oilC > 115.0) ? 80  : (x.oilC >= 70.0 ? 225 : 180);
+    uint8_t ob  = (x.oilC > 115.0) ? 70  : (x.oilC >= 70.0 ? 120 : 60);
+    drawText(rgb, W, H, 54, 142, et ? "OLI" : "OIL", 1, 150, 165, 185);
+    snprintf(buf, sizeof(buf), "%.0FC", x.oilC);
+    drawText(rgb, W, H, 50, 154, buf, 2, or_, og, ob);
+
+    /* 2. Gearbox / Mid-Front: ATF + Boost */
+    drawText(rgb, W, H, 128, 102, et ? "KAST" : "ATF", 1, 150, 165, 185);
+    if (x.egsOilC > -20.0) snprintf(buf, sizeof(buf), "%.0FC", x.egsOilC);
+    else snprintf(buf, sizeof(buf), "--C");
+    drawText(rgb, W, H, 124, 114, buf, 2, 110, 210, 255);
+
+    drawText(rgb, W, H, 128, 142, et ? "ROHK" : "BOOST", 1, 150, 165, 185);
+    if (x.udsOk) snprintf(buf, sizeof(buf), "%.1FB", x.boostBar);
+    else snprintf(buf, sizeof(buf), "--B");
+    drawText(rgb, W, H, 124, 154, buf, 2, 245, 175, 55);
+
+    /* 3. Underbody Center: DPF Soot pill (glowing red/amber/green like reference!) */
+    bool dpfHot = x.regenActive || (x.udsOk && x.sootG >= 40.0);
+    bool dpfWarn = !dpfHot && (x.udsOk && x.sootG >= 25.0);
+    uint8_t pfr = dpfHot ? 82 : (dpfWarn ? 74 : 20);
+    uint8_t pfg = dpfHot ? 18 : (dpfWarn ? 52 : 52);
+    uint8_t pfb = dpfHot ? 18 : (dpfWarn ? 16 : 34);
+    uint8_t pbr = dpfHot ? 255 : (dpfWarn ? 245 : 70);
+    uint8_t pbg = dpfHot ? 75  : (dpfWarn ? 175 : 215);
+    uint8_t pbb = dpfHot ? 65  : (dpfWarn ? 50  : 120);
+    drawBox(rgb, W, H, 212, 144, 86, 40, pfr, pfg, pfb, pbr, pbg, pbb);
+    drawText(rgb, W, H, 220, 149, x.regenActive ? "DPF REGEN!" : "DPF", 1, 215, 225, 238);
+    if (x.udsOk) snprintf(buf, sizeof(buf), "%.0FG", x.sootG);
+    else snprintf(buf, sizeof(buf), "--G");
+    drawText(rgb, W, H, 220, 161, buf, 2, 255, 255, 255);
+
+    /* Exhaust temp right below rear-bottom */
+    drawText(rgb, W, H, 286, 228, et ? "SUMMUTI" : "EXHAUST", 1, 165, 175, 190);
+    if (x.udsOk) snprintf(buf, sizeof(buf), "%.0FC", x.dpfTempC);
+    else snprintf(buf, sizeof(buf), "--C");
+    drawText(rgb, W, H, 344, 224, buf, 2, 255, 160, 75);
+
+    /* 4. Trunk / Rear: Battery SoC % + Voltage */
+    uint8_t br = (!x.battOk || x.socPct >= 75.0) ? 75 : (x.socPct >= 55.0 ? 245 : 255);
+    uint8_t bg = (!x.battOk || x.socPct >= 75.0) ? 225 : (x.socPct >= 55.0 ? 180 : 75);
+    uint8_t bb = (!x.battOk || x.socPct >= 75.0) ? 120 : (x.socPct >= 55.0 ? 55 : 65);
+    drawText(rgb, W, H, 316, 102, et ? "AKU" : "BATT", 1, 150, 165, 185);
+    if (x.battOk) snprintf(buf, sizeof(buf), "%.0F%%", x.socPct);
+    else snprintf(buf, sizeof(buf), "--%%");
+    drawText(rgb, W, H, 312, 114, buf, 2, br, bg, bb);
+    if (x.battV > 5.0) snprintf(buf, sizeof(buf), "%.1FV", x.battV);
+    else snprintf(buf, sizeof(buf), "--V");
+    drawText(rgb, W, H, 312, 140, buf, 2, 210, 220, 235);
+
+    /* --- Right Panel: Compact G-Force Meter (cx=486, cy=136) --- */
+    const int gx = 486, gy = 136;
+    drawCircleRing(rgb, W, H, gx, gy, 54, 48, 58, 72);
+    drawCircleRing(rgb, W, H, gx, gy, 28, 36, 44, 56);
+    fillRect(rgb, W, H, gx - 54, gy, 108, 1, 40, 48, 60);
+    fillRect(rgb, W, H, gx, gy - 54, 1, 108, 40, 48, 60);
+    drawText(rgb, W, H, gx - 16, gy - 66, "ACCEL", 1, 145, 158, 175);
+    drawText(rgb, W, H, gx - 16, gy + 60, "BRAKE", 1, 145, 158, 175);
+    drawText(rgb, W, H, gx - 64, gy - 3, "L", 1, 145, 158, 175);
+    drawText(rgb, W, H, gx + 58, gy - 3, "R", 1, 145, 158, 175);
+
+    double gClamp = x.gLong;
+    if (gClamp > 1.0) gClamp = 1.0;
+    if (gClamp < -1.0) gClamp = -1.0;
+    int dotY = gy - (int)(gClamp * 48.0);
+    fillRect(rgb, W, H, gx - 5, dotY - 5, 11, 11, 255, 120, 25);
+    fillRect(rgb, W, H, gx - 3, dotY - 3, 7, 7, 255, 240, 200);
+
+    snprintf(buf, sizeof(buf), "MAX %.2FG", x.maxG);
+    drawText(rgb, W, H, 440, 224, buf, 2, 185, 198, 215);
+
+    return encodeRgbPng(rgb, W, H, outPng);
+}
+
 } // namespace ds_chart
 
 #endif

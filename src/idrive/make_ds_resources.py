@@ -25,6 +25,7 @@ def build_resources(out_dir):
         106: "Injectors (N47 / N57)",
         107: "Battery & IBS",
         108: "Fault Codes (DTC Reader)",
+        1090: "Car X-Ray (Live Overview)",
         200: "Fuel History",
         203: "Reset Current History",
         204: "10 km interval (off = 1 km)",
@@ -37,6 +38,7 @@ def build_resources(out_dir):
         700: "Battery & IBS",
         800: "Fault Codes",
         801: "Scan Fault Codes (Read-Only)",
+        900: "Car X-Ray",
         # Estonian (offset +1000)
         1100: "Sõidustatistika",
         1101: "Kütusekulu (1 km / 10 km)",
@@ -46,6 +48,7 @@ def build_resources(out_dir):
         1106: "Pihustid (N47 / N57)",
         1107: "Aku ja IBS",
         1108: "Veakoodid (DTC lugeja)",
+        2090: "Auto ülevaade (Röntgen)",
         1200: "Kütusekulu",
         1203: "Nulli praegune ajalugu",
         1204: "10 km intervall (väljas = 1 km)",
@@ -58,6 +61,7 @@ def build_resources(out_dir):
         1700: "Aku ja IBS",
         1800: "Veakoodid",
         1801: "Skänni veakoode (Read-Only)",
+        1900: "Auto ülevaade",
     }
     languages = ["de", "en-UK", "en-US", "es-US", "es-ES", "fr-FR", "fr-CA", "it", "pt", "ru"]
     with zipfile.ZipFile(out / "NbtDriveStats_ALL_Texts.zip", "w", zipfile.ZIP_DEFLATED) as zf:

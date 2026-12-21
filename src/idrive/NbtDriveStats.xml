@@ -11,6 +11,7 @@
       <hmiAction id="15" target="60"/>
       <hmiAction id="16" target="70"/>
       <hmiAction id="17" target="80"/>
+      <hmiAction id="18" target="90"/>
       <raAction id="19"/>
       <raAction id="21"/>
       <raAction id="22"/>
@@ -28,6 +29,7 @@
       <textIdModel id="106" textId="106" preinst="false"/>
       <textIdModel id="107" textId="107" preinst="false"/>
       <textIdModel id="108" textId="108" preinst="false"/>
+      <textIdModel id="1090" textId="1090" preinst="false"/>
       <raBoolModel id="109"/>
       <raDataModel id="103"/>
 
@@ -58,12 +60,16 @@
       <textIdModel id="800" textId="800" preinst="false"/>
       <raImageModel id="810"/>
       <textIdModel id="801" textId="801" preinst="false"/>
+
+      <textIdModel id="900" textId="900" preinst="false"/>
+      <raImageModel id="910"/>
     </models>
     <hmiStates>
       <!-- Main Hub (page 10) -->
       <hmiState id="10" textModel="100" text="Drive Stats">
         <components>
           <label id="110" model="103" text=""><properties><property id="1" value="true"/><property id="2" value="false"/></properties></label>
+          <button id="119" action="18" model="1090" text="Car X-Ray (Live Overview)"/>
           <button id="111" action="11" model="101" text="Fuel History (1 km / 10 km)"/>
           <button id="112" action="12" model="102" text="Engine &amp; DPF (N47 / N57)"/>
           <button id="113" action="13" model="104" text="Performance Timer (0-100)"/>
@@ -179,6 +185,21 @@
             </properties>
           </image>
           <button id="816" action="81" model="801" text="Scan Fault Codes (Read-Only)"/>
+        </components>
+      </hmiState>
+
+      <!-- Car X-Ray Live Overview (page 90): Top-down BMW F11 wireframe + live telemetry + G-meter -->
+      <hmiState id="90" parentId="10" textModel="900" text="Car X-Ray">
+        <components>
+          <image id="920" model="910">
+            <properties>
+              <property id="1" value="true"/>
+              <property id="2" value="false"/>
+              <property id="9" value="560"/>
+              <property id="10" value="260"/>
+            </properties>
+          </image>
+          <button id="916" action="31" model="307" text="Refresh UDS Now"/>
         </components>
       </hmiState>
     </hmiStates>
