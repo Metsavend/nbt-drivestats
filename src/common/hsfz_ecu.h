@@ -48,6 +48,8 @@ static int hsfz_wait_fd(int fd, int for_write, int ms)
     return select(fd + 1, for_write ? NULL : &set, for_write ? &set : NULL, NULL, &tv);
 }
 
+static int hsfz_connect(const char* host, int port, int ms, char* err, size_t errsz);
+
 /* Discover BMW ZGW/FEM gateway IP via UDP port 6811 broadcast across all active IPv4 interfaces.
  * Binds each probe socket to the interface's own IPv4 address (required on QNX vlan0 aliases like 192.168.16.100).
  * Returns 1 if discovered and writes dotted IPv4 string into out_ip, else 0. */
@@ -127,6 +129,34 @@ static int hsfz_discover_zgw(char* out_ip, size_t out_sz, int timeout_ms)
         }
     }
     for (i = 0; i < n_socks; ++i) close(socks[i]);
+    if (found) return 1;
+
+    /* Fallback when NBT's pf firewall blocks outbound UDP 6811 broadcast:
+     * probe neighboring IPs (+1..+6, -1..-2) on non-169.254/non-160.48 subnets (e.g. ENET Wi-Fi 192.168.16.x) on TCP 6801. */
+    for (i = 0; i < n_self && !found; ++i) {
+        unsigned int h = ntohl(self_ips[i]);
+        unsigned char a = (unsigned char)((h >> 24) & 0xFF);
+        unsigned char b = (unsigned char)((h >> 16) & 0xFF);
+        unsigned char c = (unsigned char)((h >> 8) & 0xFF);
+        unsigned char d = (unsigned char)(h & 0xFF);
+        static const int offs[] = {1, 2, 3, -1, 4, -2, 5, 6};
+        int k;
+        if (a == 127 || (a == 172 && b == 16)) continue;
+        if (a == 160 && b == 48) continue;
+        for (k = 0; k < 8 && !found; ++k) {
+            int nd = (int)d + offs[k];
+            char cand[32];
+            int ts;
+            if (nd < 1 || nd > 254) continue;
+            snprintf(cand, sizeof(cand), "%u.%u.%u.%d", (unsigned)a, (unsigned)b, (unsigned)c, nd);
+            ts = hsfz_connect(cand, HSFZ_PORT, 150, NULL, 0);
+            if (ts >= 0) {
+                close(ts);
+                snprintf(out_ip, out_sz, "%s", cand);
+                found = 1;
+            }
+        }
+    }
     return found;
 }
 
