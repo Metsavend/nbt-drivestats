@@ -519,9 +519,9 @@ static void launchBootScript() {
     char script[128];
     snprintf(script, sizeof(script), "%s/ds-boot.sh", kSlotLink);
     if (access(script, F_OK) != 0) return;
-    char* argv[] = { (char*)"/bin/sh", script, NULL };
-    pid_t pid = 0;
-    (void)posix_spawn(&pid, "/bin/sh", NULL, NULL, argv, environ);
+    char cmd[256];
+    snprintf(cmd, sizeof(cmd), "/bin/sh %s </dev/null >/dev/null 2>&1 &", script);
+    (void)system(cmd);
 }
 
 static void subscribeCds() {

@@ -196,10 +196,7 @@ static void pollUds(UdsData& u) {
         }
     }
     if (s < 0) {
-        s = hsfz_connect("169.254.199.99", HSFZ_PORT, 600, err, sizeof(err));
-        if (s >= 0) snprintf(u.zgwIp, sizeof(u.zgwIp), "169.254.199.99");
-    }
-    if (s < 0) {
+        u.zgwIp[0] = '\0';
         u.connected = false;
         return;
     }
@@ -207,6 +204,19 @@ static void pollUds(UdsData& u) {
     unsigned char b[32];
     int n;
     bool any = false;
+
+    /* Standard read-only OBD-II Mode 0x01 on DDE/DME 0x12 (works on N47/N57 DDE7, B47/B57, N20/N55/B58) */
+    int baroKpa = 100;
+    n = hsfz_read_obd_pid(s, HSFZ_ECU_DDE, 0x33, b, sizeof(b), 500);
+    if (n >= 1 && b[0] >= 70 && b[0] <= 115) { baroKpa = (int)b[0]; any = true; }
+    n = hsfz_read_obd_pid(s, HSFZ_ECU_DDE, 0x0B, b, sizeof(b), 500);
+    if (n >= 1) { u.boostBar = ((double)b[0] - (double)baroKpa) * 0.01; any = true; }
+    n = hsfz_read_obd_pid(s, HSFZ_ECU_DDE, 0x23, b, sizeof(b), 500);
+    if (n >= 2) { u.railBar = (((unsigned)b[0] << 8) | b[1]) * 0.1; any = true; }
+    n = hsfz_read_obd_pid(s, HSFZ_ECU_DDE, 0x42, b, sizeof(b), 500);
+    if (n >= 2) { u.battV = (((unsigned)b[0] << 8) | b[1]) * 0.001; any = true; }
+    n = hsfz_read_obd_pid(s, HSFZ_ECU_DDE, 0x3C, b, sizeof(b), 500);
+    if (n >= 2) { u.dpfTempC = (((unsigned)b[0] << 8) | b[1]) * 0.1 - 40.0; any = true; }
 
     /* DDE 0x12: DPF soot mass (try 0x4530 then 0x5821) */
     n = hsfz_read_did(s, HSFZ_ECU_DDE, 0x4530, b, sizeof(b), 600);

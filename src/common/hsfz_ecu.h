@@ -12,6 +12,8 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <netinet/in.h>
 #include <stdio.h>
 #include <string.h>
@@ -46,7 +48,7 @@ static int hsfz_wait_fd(int fd, int for_write, int ms)
     return select(fd + 1, for_write ? NULL : &set, for_write ? &set : NULL, NULL, &tv);
 }
 
-/* Discover BMW ZGW/FEM gateway IP via UDP port 6811 broadcast (standard ENET discovery).
+/* Discover BMW ZGW/FEM gateway IP via UDP port 6811 broadcast across all active IPv4 interfaces.
  * Returns 1 if discovered and writes dotted IPv4 string into out_ip, else 0. */
 static int hsfz_discover_zgw(char* out_ip, size_t out_sz, int timeout_ms)
 {
@@ -57,6 +59,10 @@ static int hsfz_discover_zgw(char* out_ip, size_t out_sz, int timeout_ms)
     socklen_t fromlen = sizeof(from);
     unsigned char buf[256];
     int r;
+    struct ifaddrs* ifa = NULL;
+    struct ifaddrs* p = NULL;
+    unsigned int self_ips[8];
+    int n_self = 0;
 
     if (s < 0) return 0;
     setsockopt(s, SOL_SOCKET, SO_BROADCAST, &yes, sizeof(yes));
@@ -64,14 +70,38 @@ static int hsfz_discover_zgw(char* out_ip, size_t out_sz, int timeout_ms)
     memset(&bcast, 0, sizeof(bcast));
     bcast.sin_family = AF_INET;
     bcast.sin_port = htons(HSFZ_DISC_PORT);
-    bcast.sin_addr.s_addr = htonl(INADDR_BROADCAST);
 
+    /* Send broadcast on every UP non-loopback IPv4 interface (catches vlan0 169.254.255.255, 192.168.16.255, sta0, etc.) */
+    if (getifaddrs(&ifa) == 0) {
+        for (p = ifa; p != NULL; p = p->ifa_next) {
+            if (!p->ifa_addr || p->ifa_addr->sa_family != AF_INET) continue;
+            if (!(p->ifa_flags & IFF_UP) || (p->ifa_flags & IFF_LOOPBACK)) continue;
+            if (n_self < 8) {
+                self_ips[n_self++] = ((struct sockaddr_in*)p->ifa_addr)->sin_addr.s_addr;
+            }
+            if ((p->ifa_flags & IFF_BROADCAST) && p->ifa_broadaddr && p->ifa_broadaddr->sa_family == AF_INET) {
+                bcast.sin_addr = ((struct sockaddr_in*)p->ifa_broadaddr)->sin_addr;
+                (void)sendto(s, disc_pkt, sizeof(disc_pkt), 0, (struct sockaddr*)&bcast, sizeof(bcast));
+            }
+        }
+        freeifaddrs(ifa);
+    }
+
+    bcast.sin_addr.s_addr = htonl(INADDR_BROADCAST);
     (void)sendto(s, disc_pkt, sizeof(disc_pkt), 0, (struct sockaddr*)&bcast, sizeof(bcast));
-    if (hsfz_wait_fd(s, 0, timeout_ms) > 0) {
+
+    while (hsfz_wait_fd(s, 0, timeout_ms) > 0) {
+        int i, is_self = 0;
+        fromlen = sizeof(from);
         r = (int)recvfrom(s, buf, sizeof(buf), 0, (struct sockaddr*)&from, &fromlen);
-        if (r >= 6) {
+        if (r < 6) continue;
+        for (i = 0; i < n_self; ++i) {
+            if (from.sin_addr.s_addr == self_ips[i]) { is_self = 1; break; }
+        }
+        if (is_self || from.sin_addr.s_addr == htonl(INADDR_LOOPBACK)) continue;
+        {
             const char* ip = inet_ntoa(from.sin_addr);
-            if (ip && strcmp(ip, "127.0.0.1") != 0) {
+            if (ip && ip[0]) {
                 snprintf(out_ip, out_sz, "%s", ip);
                 close(s);
                 return 1;
@@ -270,6 +300,27 @@ static int hsfz_read_did(int s, unsigned char ecu, unsigned short did,
         return (int)plen;
     }
     return -100; /* negative response 7F 22 xx */
+}
+
+/* Read-only standard OBD-II Mode 0x01 PID over HSFZ (works on all BMW DDE7/DDE8/DME).
+ * Returns payload bytes AFTER 0x41 <pid>, or < 0. */
+static int hsfz_read_obd_pid(int s, unsigned char ecu, unsigned char pid,
+                             unsigned char* out, unsigned out_cap, int timeout_ms)
+{
+    unsigned char req[2];
+    unsigned char resp[64];
+    int n;
+    req[0] = 0x01;
+    req[1] = pid;
+    n = hsfz_uds_request(s, ecu, req, 2, resp, sizeof(resp), timeout_ms);
+    if (n < 0) return n;
+    if (n >= 2 && resp[0] == 0x41 && resp[1] == pid) {
+        unsigned plen = (unsigned)(n - 2);
+        if (plen > out_cap) plen = out_cap;
+        if (plen > 0) memcpy(out, resp + 2, plen);
+        return (int)plen;
+    }
+    return -100;
 }
 
 /* Read-only UDS 0x19 02 (reportDTCByStatusMask).
