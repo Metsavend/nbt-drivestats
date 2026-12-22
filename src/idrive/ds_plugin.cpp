@@ -10,6 +10,7 @@
 #include "fuel_chart_png.hpp"
 #include <fcntl.h>
 #include <new>
+#include <signal.h>
 #include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -333,6 +334,9 @@ static void parseDtcRaw(const char* s, ds_chart::DtcDashData& d) {
     }
 }
 
+static int g_bootRetries = 0;
+static void launchBootScript();
+
 static void refreshModels(bool forceChart = false) {
     if (!g_app) return;
     g_app->updateModel(109u, g_langEt);
@@ -341,6 +345,7 @@ static void refreshModels(bool forceChart = false) {
     FILE* f = fopen(kStateFile, "r");
     if (!f) {
         g_app->updateModel(103, "Drive Stats service starting...");
+        if (++g_bootRetries == 4 || g_bootRetries == 12) launchBootScript();
         return;
     }
     char line[256];
@@ -519,9 +524,18 @@ static void launchBootScript() {
     char script[128];
     snprintf(script, sizeof(script), "%s/ds-boot.sh", kSlotLink);
     if (access(script, F_OK) != 0) return;
-    char cmd[256];
-    snprintf(cmd, sizeof(cmd), "/bin/sh %s </dev/null >/dev/null 2>&1 &", script);
-    (void)system(cmd);
+    int nul = open("/dev/null", O_RDWR);
+    if (nul < 0) return;
+    int fdmap[3] = { nul, nul, nul };
+    struct inheritance inh;
+    memset(&inh, 0, sizeof(inh));
+    inh.flags = SPAWN_SETGROUP | SPAWN_SETSIGDEF | SPAWN_SETSIGMASK | SPAWN_NOZOMBIE;
+    inh.pgroup = SPAWN_NEWPGROUP;
+    sigfillset(&inh.sigdefault);
+    sigemptyset(&inh.sigmask);
+    char* argv[] = { (char*)"/bin/sh", script, NULL };
+    (void)spawn("/bin/sh", 3, fdmap, &inh, argv, environ);
+    close(nul);
 }
 
 static void subscribeCds() {
