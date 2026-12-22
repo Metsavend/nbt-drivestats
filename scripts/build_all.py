@@ -53,10 +53,14 @@ def build_all():
         "-o", str(BUILD_DIR / "libNbtDriveStatsMain.so"),
     ], env)
 
-    # 3. Background Fuel History + DDE/EGS UDS service
+    # 3. Background Fuel History + OBD-free MOST 06/F0/050 & HSFZ UDS service
+    most_ref = pathlib.Path(os.environ.get("NBT_MOST_REF", r"C:\Users\raine\nbt-aacp-testnext\src\android_auto\knob\ref"))
     run([
         qcc, "-V4.4.2,gcc_ntox86_cpp", "-lang-c++", "-O2", "-Wall", "-Wextra",
+        "-I" + most_ref.as_posix(),
         str(ROOT / "src" / "engine" / "nbt_drivestats_svc.cpp"),
+        str(most_ref / "dsi_client.cpp"),
+        str(most_ref / "most" / "client.cpp"),
         "-lsocket", "-lm",
         "-o", str(BUILD_DIR / "nbt_drivestats_svc"),
     ], env)

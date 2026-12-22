@@ -11,6 +11,7 @@
  *   4. Atomically writes /fs/ram3/nbt-ds-state.txt for ds_plugin.cpp to render on iDrive.
  */
 #include "../common/hsfz_ecu.h"
+#include "../common/most_uds.hpp"
 #include <errno.h>
 #include <math.h>
 #include <signal.h>
@@ -30,6 +31,22 @@ static const char* kPerfFile = "/var/opt/hmi/data/rw/NbtDriveStatsRT/perf_best.d
 
 static const int kMaxBars = 15;
 static volatile sig_atomic_t g_stop = 0;
+static MostUds g_mostUds;
+
+static int udsReadObdPid(int s, uint8_t ecu, uint8_t pid, unsigned char* out, size_t outMax, int ms) {
+    if (s < 0) { usleep(60000); return g_mostUds.readObdPid(ecu, pid, out, outMax, ms); }
+    return hsfz_read_obd_pid(s, ecu, pid, out, outMax, ms);
+}
+
+static int udsReadDid(int s, uint8_t ecu, uint16_t did, unsigned char* out, size_t outMax, int ms) {
+    if (s < 0) { usleep(60000); return g_mostUds.readDid(ecu, did, out, outMax, ms); }
+    return hsfz_read_did(s, ecu, did, out, outMax, ms);
+}
+
+static int udsReadDtcs(int s, uint8_t ecu, uint8_t mask, unsigned int* codes, unsigned char* st, int maxN, int ms) {
+    if (s < 0) { usleep(60000); return g_mostUds.readDtcs(ecu, mask, codes, st, maxN, ms); }
+    return hsfz_read_dtcs(s, ecu, mask, codes, st, maxN, ms);
+}
 
 static void onSig(int) { g_stop = 1; }
 
@@ -184,83 +201,84 @@ struct UdsData {
 
 static void pollUds(UdsData& u) {
     char err[64];
+    bool useMost = g_mostUds.ready();
     int s = -1;
-    if (u.zgwIp[0]) {
-        s = hsfz_connect(u.zgwIp, HSFZ_PORT, 800, err, sizeof(err));
-    }
-    if (s < 0) {
-        char disc[32] = "";
-        if (hsfz_discover_zgw(disc, sizeof(disc), 600)) {
-            s = hsfz_connect(disc, HSFZ_PORT, 800, err, sizeof(err));
-            if (s >= 0) snprintf(u.zgwIp, sizeof(u.zgwIp), "%s", disc);
+    if (!useMost) {
+        if (u.zgwIp[0]) s = hsfz_connect(u.zgwIp, HSFZ_PORT, 800, err, sizeof(err));
+        if (s < 0) {
+            char disc[32] = "";
+            if (hsfz_discover_zgw(disc, sizeof(disc), 600)) {
+                s = hsfz_connect(disc, HSFZ_PORT, 800, err, sizeof(err));
+                if (s >= 0) snprintf(u.zgwIp, sizeof(u.zgwIp), "%s", disc);
+            }
         }
-    }
-    if (s < 0) {
-        u.zgwIp[0] = '\0';
-        u.connected = false;
-        return;
+        if (s < 0) {
+            u.zgwIp[0] = '\0';
+            u.connected = false;
+            return;
+        }
     }
 
     unsigned char b[32];
     int n;
     bool any = false;
 
-    /* Standard read-only OBD-II Mode 0x01 on DDE/DME 0x12 (works on N47/N57 DDE7, B47/B57, N20/N55/B58) */
+    /* Standard read-only OBD-II Mode 0x01 on DDE/DME 0x12 (works over MOST 06/F0/050 with NO OBD adapter!) */
     int baroKpa = 100;
-    n = hsfz_read_obd_pid(s, HSFZ_ECU_DDE, 0x33, b, sizeof(b), 500);
+    n = udsReadObdPid(s, HSFZ_ECU_DDE, 0x33, b, sizeof(b), 600);
     if (n >= 1 && b[0] >= 70 && b[0] <= 115) { baroKpa = (int)b[0]; any = true; }
-    n = hsfz_read_obd_pid(s, HSFZ_ECU_DDE, 0x0B, b, sizeof(b), 500);
+    n = udsReadObdPid(s, HSFZ_ECU_DDE, 0x0B, b, sizeof(b), 600);
     if (n >= 1) { u.boostBar = ((double)b[0] - (double)baroKpa) * 0.01; any = true; }
-    n = hsfz_read_obd_pid(s, HSFZ_ECU_DDE, 0x23, b, sizeof(b), 500);
+    n = udsReadObdPid(s, HSFZ_ECU_DDE, 0x23, b, sizeof(b), 600);
     if (n >= 2) { u.railBar = (((unsigned)b[0] << 8) | b[1]) * 0.1; any = true; }
-    n = hsfz_read_obd_pid(s, HSFZ_ECU_DDE, 0x42, b, sizeof(b), 500);
+    n = udsReadObdPid(s, HSFZ_ECU_DDE, 0x42, b, sizeof(b), 600);
     if (n >= 2) { u.battV = (((unsigned)b[0] << 8) | b[1]) * 0.001; any = true; }
-    n = hsfz_read_obd_pid(s, HSFZ_ECU_DDE, 0x3C, b, sizeof(b), 500);
+    n = udsReadObdPid(s, HSFZ_ECU_DDE, 0x3C, b, sizeof(b), 600);
     if (n >= 2) { u.dpfTempC = (((unsigned)b[0] << 8) | b[1]) * 0.1 - 40.0; any = true; }
 
     /* DDE 0x12: DPF soot mass (try 0x4530 then 0x5821) */
-    n = hsfz_read_did(s, HSFZ_ECU_DDE, 0x4530, b, sizeof(b), 600);
-    if (n < 2) n = hsfz_read_did(s, HSFZ_ECU_DDE, 0x5821, b, sizeof(b), 600);
+    n = udsReadDid(s, HSFZ_ECU_DDE, 0x4530, b, sizeof(b), 700);
+    if (n < 2) n = udsReadDid(s, HSFZ_ECU_DDE, 0x5821, b, sizeof(b), 700);
     if (n >= 2) { u.sootG = (((unsigned)b[0] << 8) | b[1]) * 0.01; any = true; }
 
     /* DDE 0x12: DPF ash mass */
-    n = hsfz_read_did(s, HSFZ_ECU_DDE, 0x4531, b, sizeof(b), 600);
-    if (n < 2) n = hsfz_read_did(s, HSFZ_ECU_DDE, 0x5822, b, sizeof(b), 600);
+    n = udsReadDid(s, HSFZ_ECU_DDE, 0x4531, b, sizeof(b), 700);
+    if (n < 2) n = udsReadDid(s, HSFZ_ECU_DDE, 0x5822, b, sizeof(b), 700);
     if (n >= 2) { u.ashG = (((unsigned)b[0] << 8) | b[1]) * 0.01; any = true; }
 
     /* DDE 0x12: Exhaust temp before DPF */
-    n = hsfz_read_did(s, HSFZ_ECU_DDE, 0x4532, b, sizeof(b), 600);
-    if (n < 2) n = hsfz_read_did(s, HSFZ_ECU_DDE, 0x5824, b, sizeof(b), 600);
+    n = udsReadDid(s, HSFZ_ECU_DDE, 0x4532, b, sizeof(b), 700);
+    if (n < 2) n = udsReadDid(s, HSFZ_ECU_DDE, 0x5824, b, sizeof(b), 700);
     if (n >= 2) { u.dpfTempC = (((unsigned)b[0] << 8) | b[1]) * 0.1 - 273.15; any = true; }
 
     /* DDE 0x12: Distance since last regen */
-    n = hsfz_read_did(s, HSFZ_ECU_DDE, 0x4534, b, sizeof(b), 600);
-    if (n < 2) n = hsfz_read_did(s, HSFZ_ECU_DDE, 0x5826, b, sizeof(b), 600);
+    n = udsReadDid(s, HSFZ_ECU_DDE, 0x4534, b, sizeof(b), 700);
+    if (n < 2) n = udsReadDid(s, HSFZ_ECU_DDE, 0x5826, b, sizeof(b), 700);
     if (n >= 2) { u.lastRegenKm = (double)(((unsigned)b[0] << 8) | b[1]); any = true; }
 
     /* DDE 0x12: Regen active status */
-    n = hsfz_read_did(s, HSFZ_ECU_DDE, 0x4535, b, sizeof(b), 600);
-    if (n < 1) n = hsfz_read_did(s, HSFZ_ECU_DDE, 0x5825, b, sizeof(b), 600);
+    n = udsReadDid(s, HSFZ_ECU_DDE, 0x4535, b, sizeof(b), 700);
+    if (n < 1) n = udsReadDid(s, HSFZ_ECU_DDE, 0x5825, b, sizeof(b), 700);
     if (n >= 1) { u.regenActive = (b[0] != 0) ? 1 : 0; any = true; }
 
     /* DDE 0x12: Boost / Rail / Battery */
-    n = hsfz_read_did(s, HSFZ_ECU_DDE, 0x5803, b, sizeof(b), 600);
+    n = udsReadDid(s, HSFZ_ECU_DDE, 0x5803, b, sizeof(b), 700);
     if (n >= 2) { u.boostBar = (((unsigned)b[0] << 8) | b[1]) * 0.001; any = true; }
-    n = hsfz_read_did(s, HSFZ_ECU_DDE, 0x5805, b, sizeof(b), 600);
+    n = udsReadDid(s, HSFZ_ECU_DDE, 0x5805, b, sizeof(b), 700);
     if (n >= 2) { u.railBar = (((unsigned)b[0] << 8) | b[1]) * 0.1; any = true; }
-    n = hsfz_read_did(s, HSFZ_ECU_DDE, 0x580D, b, sizeof(b), 600);
+    n = udsReadDid(s, HSFZ_ECU_DDE, 0x580D, b, sizeof(b), 700);
     if (n >= 2) { u.battV = (((unsigned)b[0] << 8) | b[1]) * 0.001; any = true; }
 
     /* EGS 0x18: ZF 8HP Gearbox oil temp */
-    n = hsfz_read_did(s, HSFZ_ECU_EGS, 0x5903, b, sizeof(b), 600);
-    if (n < 1) n = hsfz_read_did(s, HSFZ_ECU_EGS, 0x5904, b, sizeof(b), 600);
+    n = udsReadDid(s, HSFZ_ECU_EGS, 0x5903, b, sizeof(b), 700);
+    if (n < 1) n = udsReadDid(s, HSFZ_ECU_EGS, 0x5904, b, sizeof(b), 700);
     if (n >= 1) { u.egsOilC = (double)b[0] - 40.0; any = true; }
 
     /* DDE 0x12: Injector smooth-running corrections (4-cyl N47 or 6-cyl N57, signed 16-bit * 0.01 mg/hub) */
     int foundCyls = 0;
     for (int ci = 0; ci < 6; ++ci) {
         unsigned short did = (unsigned short)(0x5811 + ci);
-        n = hsfz_read_did(s, HSFZ_ECU_DDE, did, b, sizeof(b), 400);
+        n = udsReadDid(s, HSFZ_ECU_DDE, did, b, sizeof(b), 500);
         if (n >= 2) {
             int16_t sv = (int16_t)(((unsigned)b[0] << 8) | b[1]);
             u.injCorr[ci] = (double)sv * 0.01;
@@ -273,32 +291,35 @@ static void pollUds(UdsData& u) {
     else if (u.cylCount == 0) u.cylCount = 4;
 
     /* Battery IBS (SoC / Current / Temp from DDE/FEM if available) */
-    n = hsfz_read_did(s, HSFZ_ECU_DDE, 0x5840, b, sizeof(b), 400);
+    n = udsReadDid(s, HSFZ_ECU_DDE, 0x5840, b, sizeof(b), 500);
     if (n >= 1) { u.battSocPct = (double)b[0]; any = true; }
-    n = hsfz_read_did(s, HSFZ_ECU_DDE, 0x5841, b, sizeof(b), 400);
+    n = udsReadDid(s, HSFZ_ECU_DDE, 0x5841, b, sizeof(b), 500);
     if (n >= 2) {
         int16_t sv = (int16_t)(((unsigned)b[0] << 8) | b[1]);
         u.battCurrentA = (double)sv * 0.1;
         any = true;
     }
-    n = hsfz_read_did(s, HSFZ_ECU_DDE, 0x5842, b, sizeof(b), 400);
+    n = udsReadDid(s, HSFZ_ECU_DDE, 0x5842, b, sizeof(b), 500);
     if (n >= 1) { u.battTempC = (double)b[0] - 40.0; any = true; }
 
-    close(s);
+    if (s >= 0) close(s);
     u.connected = any;
 }
 
 static void scanDtcs(UdsData& u) {
     char err[64];
+    bool useMost = g_mostUds.ready();
     int s = -1;
-    if (u.zgwIp[0]) s = hsfz_connect(u.zgwIp, HSFZ_PORT, 800, err, sizeof(err));
-    if (s < 0) {
-        char disc[32] = "";
-        if (hsfz_discover_zgw(disc, sizeof(disc), 600))
-            s = hsfz_connect(disc, HSFZ_PORT, 800, err, sizeof(err));
+    if (!useMost) {
+        if (u.zgwIp[0]) s = hsfz_connect(u.zgwIp, HSFZ_PORT, 800, err, sizeof(err));
+        if (s < 0) {
+            char disc[32] = "";
+            if (hsfz_discover_zgw(disc, sizeof(disc), 600))
+                s = hsfz_connect(disc, HSFZ_PORT, 800, err, sizeof(err));
+        }
+        if (s < 0) s = hsfz_connect("169.254.199.99", HSFZ_PORT, 600, err, sizeof(err));
+        if (s < 0) return;
     }
-    if (s < 0) s = hsfz_connect("169.254.199.99", HSFZ_PORT, 600, err, sizeof(err));
-    if (s < 0) return;
 
     u.dtcCount = 0;
     unsigned int codes[6];
@@ -310,7 +331,7 @@ static void scanDtcs(UdsData& u) {
     for (int t = 0; t < 2; ++t) {
         int left = 6 - u.dtcCount;
         if (left <= 0) break;
-        int n = hsfz_read_dtcs(s, targets[t].ecu, 0x0F, codes, st, left, 1000);
+        int n = udsReadDtcs(s, targets[t].ecu, 0x0F, codes, st, left, 1200);
         for (int i = 0; i < n && u.dtcCount < 6; ++i) {
             snprintf(u.dtcEcu[u.dtcCount], sizeof(u.dtcEcu[0]), "%s", targets[t].tag);
             u.dtcCode[u.dtcCount] = codes[i];
@@ -319,7 +340,7 @@ static void scanDtcs(UdsData& u) {
         }
     }
     u.dtcScanned = true;
-    close(s);
+    if (s >= 0) close(s);
 }
 
 struct PerfState {
@@ -465,6 +486,9 @@ int main() {
     signal(SIGINT, onSig);
     signal(SIGTERM, onSig);
     signal(SIGPIPE, SIG_IGN);
+
+    /* Start OBD-free internal MOST 06/F0/050 diagnostic tunnel client */
+    g_mostUds.start();
 
     FuelRing r1, r10;
     ringInit(r1, 1.0);
