@@ -197,7 +197,71 @@ struct UdsData {
     char dtcEcu[6][8];
     unsigned int dtcCode[6];
     unsigned char dtcStatus[6];
+    bool probeDone;
+    char probeSummary[1024];
 };
+
+static void runDidProbe(UdsData& u) {
+    char err[64];
+    bool useMost = g_mostUds.ready();
+    int s = -1;
+    if (!useMost) {
+        if (u.zgwIp[0]) s = hsfz_connect(u.zgwIp, HSFZ_PORT, 800, err, sizeof(err));
+        if (s < 0) {
+            char disc[32] = "";
+            if (hsfz_discover_zgw(disc, sizeof(disc), 600))
+                s = hsfz_connect(disc, HSFZ_PORT, 800, err, sizeof(err));
+        }
+        if (s < 0) return;
+    }
+
+    size_t pos = 0;
+    pos += (size_t)snprintf(u.probeSummary + pos, sizeof(u.probeSummary) - pos,
+                            "via=%s", useMost ? "MOST" : "HSFZ");
+
+    unsigned char b[32];
+    static const uint8_t kObdPids[] = { 0x0B, 0x0C, 0x23, 0x33, 0x3C, 0x42 };
+    for (size_t i = 0; i < sizeof(kObdPids); ++i) {
+        int n = udsReadObdPid(s, HSFZ_ECU_DDE, kObdPids[i], b, sizeof(b), 400);
+        if (n > 0 && pos + 24 < sizeof(u.probeSummary)) {
+            pos += (size_t)snprintf(u.probeSummary + pos, sizeof(u.probeSummary) - pos, " P%02X=", kObdPids[i]);
+            for (int j = 0; j < n && j < 4 && pos + 4 < sizeof(u.probeSummary); ++j)
+                pos += (size_t)snprintf(u.probeSummary + pos, sizeof(u.probeSummary) - pos, "%02X", b[j]);
+        }
+    }
+
+    struct ProbeItem { uint8_t ecu; uint16_t did; };
+    static const ProbeItem kDids[] = {
+        /* DDE 0x12 */
+        {0x12, 0x4100}, {0x12, 0x4101}, {0x12, 0x4102}, {0x12, 0x4110}, {0x12, 0x4200},
+        {0x12, 0x4300}, {0x12, 0x4400}, {0x12, 0x4401}, {0x12, 0x4402}, {0x12, 0x4500},
+        {0x12, 0x4530}, {0x12, 0x4531}, {0x12, 0x4532}, {0x12, 0x4534}, {0x12, 0x4535},
+        {0x12, 0x4807}, {0x12, 0x5803}, {0x12, 0x5805}, {0x12, 0x580D},
+        {0x12, 0x5811}, {0x12, 0x5812}, {0x12, 0x5813}, {0x12, 0x5814},
+        {0x12, 0x5821}, {0x12, 0x5822}, {0x12, 0x5824}, {0x12, 0x5825}, {0x12, 0x5826},
+        {0x12, 0x5840}, {0x12, 0x5841}, {0x12, 0x5842},
+        /* EGS 0x18 (ZF 8HP) */
+        {0x18, 0x5903}, {0x18, 0x5904}, {0x18, 0x4000}, {0x18, 0x4001}, {0x18, 0x4002},
+        {0x18, 0x2001}, {0x18, 0x2002}, {0x18, 0x2003},
+        /* JBBF 0x00 / CAS-FEM 0x40 (Battery IBS) */
+        {0x00, 0x4000}, {0x00, 0x4001}, {0x00, 0x4010}, {0x00, 0x4020},
+        {0x00, 0xD000}, {0x00, 0xD001}, {0x00, 0xD010}, {0x00, 0xD020}, {0x00, 0xD100},
+        {0x40, 0x4000}, {0x40, 0xD000}, {0x40, 0xD010}, {0x40, 0xD020}
+    };
+    for (size_t i = 0; i < sizeof(kDids) / sizeof(kDids[0]); ++i) {
+        int n = udsReadDid(s, kDids[i].ecu, kDids[i].did, b, sizeof(b), 350);
+        if (n > 0 && pos + 24 < sizeof(u.probeSummary)) {
+            pos += (size_t)snprintf(u.probeSummary + pos, sizeof(u.probeSummary) - pos,
+                                    " %02X:%04X=", kDids[i].ecu, kDids[i].did);
+            for (int j = 0; j < n && j < 6 && pos + 4 < sizeof(u.probeSummary); ++j)
+                pos += (size_t)snprintf(u.probeSummary + pos, sizeof(u.probeSummary) - pos, "%02X", b[j]);
+        }
+    }
+    if (s >= 0) close(s);
+    u.probeDone = true;
+    printf("[DriveStats Probe] %s\n", u.probeSummary);
+    fflush(stdout);
+}
 
 static void pollUds(UdsData& u) {
     char err[64];
@@ -476,6 +540,9 @@ static void writeState(const FuelRing& r1, const FuelRing& r10, const CdsData& c
         fprintf(f, ",%s:%06X:%02X", uds.dtcEcu[i], uds.dtcCode[i] & 0xFFFFFFu, (unsigned)uds.dtcStatus[i]);
     }
     fprintf(f, "\n");
+    if (uds.probeSummary[0]) {
+        fprintf(f, "probe=%s\n", uds.probeSummary);
+    }
 
     fclose(f);
     chmod(kStateTmp, 0644);
@@ -534,7 +601,10 @@ int main() {
                 savePerfBest(perf);
             }
             else if (strncmp(cmd, "scan_dtc", 8) == 0) { scanDtcs(uds); }
-            else if (strncmp(cmd, "poll", 4) == 0) { nextUds = now; }
+            else if (strncmp(cmd, "poll", 4) == 0) {
+                if (!uds.probeDone) runDidProbe(uds);
+                nextUds = now;
+            }
         }
 
         if (readCds(cds)) {
