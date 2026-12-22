@@ -1,6 +1,10 @@
 # NBT-DriveStats
 
-Standalone BMW NBT (ID4, QNX 6.5.0 x86) iDrive app under **Vehicle information** providing:
+![NBT-DriveStats Live on BMW F11 NBT](docs/drivestats-showcase.jpg)
+
+Standalone BMW NBT (ID4, QNX 6.5.0 x86) iDrive app under **Vehicle information** providing live telemetry, BMW F11 Car X-Ray, Fuel History, Engine/DPF, Sport & Turbo, Performance Timer, Injectors, Battery & IBS, and Read-Only Fault Codes (DTC):
+
+> **Early Preview / Calibration Note:** CDS telemetry (Fuel History, Coolant/Oil temps, Speed, Performance Timer, Sport G-Meter) works out of the box with no OBD adapter. UDS diagnostics (DPF, Boost, Rail Pressure, ZF 8HP ATF, Battery/IBS, Injectors, DTCs) require ZGW/HSFZ access and DID scaling is actively being calibrated across N47/N57/B47 DDE variants.
 
 1. **Fuel History (Volvo-style 15-bar graph)**
    - Live 15-bar fuel consumption chart with instant **`1 km` / `10 km`** interval switching (both intervals record simultaneously in the background).
