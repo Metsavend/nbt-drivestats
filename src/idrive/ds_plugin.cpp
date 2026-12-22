@@ -222,14 +222,8 @@ static void parseBarsCsv(const char* s, double out[15]) {
 }
 
 static uint8_t g_pngBuf[480000];
-static char g_lastChartKey[256] = "";
-static char g_lastEngKey[256] = "";
-static char g_lastPerfKey[256] = "";
-static char g_lastSportKey[256] = "";
-static char g_lastInjKey[256] = "";
-static char g_lastBattKey[256] = "";
-static char g_lastDtcKey[256] = "";
-static char g_lastXrayKey[256] = "";
+static int g_lastRenderedSlot = -1;
+static char g_lastRenderedKey[256] = "";
 static ds_chart::EngineDashData g_curEd;
 static ds_chart::PerfDashData g_curPd;
 static ds_chart::SportDashData g_curSd;
@@ -240,7 +234,6 @@ static double g_curBars[15] = {-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1};
 static char g_rawBars[160] = "", g_rawEng[256] = "", g_rawPerf[256] = "", g_rawSport[256] = "";
 static char g_rawInj[256] = "", g_rawBatt[256] = "", g_rawDtc[256] = "";
 static unsigned g_activePage = 0;
-static int g_rrSlot = 0;
 
 static void parseCsvDoubles(const char* s, double* vals, int count) {
     for (int i = 0; i < count; ++i) vals[i] = 0.0;
@@ -347,85 +340,50 @@ static void launchBootScript();
 
 static bool sendPageImage(int slot, bool force) {
     if (!g_app) return false;
+    char key[256] = "";
+    unsigned pngLen = 0;
     switch (slot) {
-    case 0: { // Fuel (20 -> 210)
-        char key[256];
-        snprintf(key, sizeof(key), "%d:%s", g_interval10 ? 10 : 1, g_rawBars);
-        if (!force && strcmp(key, g_lastChartKey) == 0) return false;
-        snprintf(g_lastChartKey, sizeof(g_lastChartKey), "%s", key);
-        unsigned pngLen = ds_chart::renderFuelChartPng(g_curBars, g_interval10, g_pngBuf);
-        bmw::Image img(g_pngBuf, pngLen);
-        g_app->updateModel(210u, img);
-        return true;
-    }
-    case 1: { // Engine (30 -> 310)
-        char key[256];
-        snprintf(key, sizeof(key), "%d:%s", g_langEt ? 1 : 0, g_rawEng);
-        if (!force && strcmp(key, g_lastEngKey) == 0) return false;
-        snprintf(g_lastEngKey, sizeof(g_lastEngKey), "%s", key);
-        unsigned pngLen = ds_chart::renderEngineDpfPng(g_curEd, g_pngBuf, g_langEt);
-        bmw::Image img(g_pngBuf, pngLen);
-        g_app->updateModel(310u, img);
-        return true;
-    }
-    case 2: { // Perf (40 -> 410)
-        char key[256];
-        snprintf(key, sizeof(key), "%d:%s", g_langEt ? 1 : 0, g_rawPerf);
-        if (!force && strcmp(key, g_lastPerfKey) == 0) return false;
-        snprintf(g_lastPerfKey, sizeof(g_lastPerfKey), "%s", key);
-        unsigned pngLen = ds_chart::renderPerfTimerPng(g_curPd, g_pngBuf, g_langEt);
-        bmw::Image img(g_pngBuf, pngLen);
-        g_app->updateModel(410u, img);
-        return true;
-    }
-    case 3: { // Sport (50 -> 510)
-        char key[256];
-        snprintf(key, sizeof(key), "%d:%s", g_langEt ? 1 : 0, g_rawSport);
-        if (!force && strcmp(key, g_lastSportKey) == 0) return false;
-        snprintf(g_lastSportKey, sizeof(g_lastSportKey), "%s", key);
-        unsigned pngLen = ds_chart::renderSportTurboPng(g_curSd, g_pngBuf, g_langEt);
-        bmw::Image img(g_pngBuf, pngLen);
-        g_app->updateModel(510u, img);
-        return true;
-    }
-    case 4: { // Injectors (60 -> 610)
-        char key[256];
-        snprintf(key, sizeof(key), "%d:%s", g_langEt ? 1 : 0, g_rawInj);
-        if (!force && strcmp(key, g_lastInjKey) == 0) return false;
-        snprintf(g_lastInjKey, sizeof(g_lastInjKey), "%s", key);
-        unsigned pngLen = ds_chart::renderInjectorsPng(g_curId, g_pngBuf, g_langEt);
-        bmw::Image img(g_pngBuf, pngLen);
-        g_app->updateModel(610u, img);
-        return true;
-    }
-    case 5: { // Battery (70 -> 710)
-        char key[256];
-        snprintf(key, sizeof(key), "%d:%s", g_langEt ? 1 : 0, g_rawBatt);
-        if (!force && strcmp(key, g_lastBattKey) == 0) return false;
-        snprintf(g_lastBattKey, sizeof(g_lastBattKey), "%s", key);
-        unsigned pngLen = ds_chart::renderBatteryIbsPng(g_curBd, g_pngBuf, g_langEt);
-        bmw::Image img(g_pngBuf, pngLen);
-        g_app->updateModel(710u, img);
-        return true;
-    }
-    case 6: { // DTC (80 -> 810)
-        char key[256];
-        snprintf(key, sizeof(key), "%d:%s", g_langEt ? 1 : 0, g_rawDtc);
-        if (!force && strcmp(key, g_lastDtcKey) == 0) return false;
-        snprintf(g_lastDtcKey, sizeof(g_lastDtcKey), "%s", key);
-        unsigned pngLen = ds_chart::renderDtcPng(g_curDd, g_pngBuf, g_langEt);
-        bmw::Image img(g_pngBuf, pngLen);
-        g_app->updateModel(810u, img);
-        return true;
-    }
-    case 7: { // Car X-Ray (90 -> 910)
-        char xkey[256];
-        snprintf(xkey, sizeof(xkey), "%.0f,%.0f,%.0f,%.0f,%.0f,%.0f,%d,%.1f,%.0f,%.1f,%.0f,%.2f,%.2f,%d",
+    case 0: // Fuel
+        snprintf(key, sizeof(key), "0:%d:%s", g_interval10 ? 10 : 1, g_rawBars);
+        if (!force && g_lastRenderedSlot == slot && strcmp(key, g_lastRenderedKey) == 0) return false;
+        pngLen = ds_chart::renderFuelChartPng(g_curBars, g_interval10, g_pngBuf);
+        break;
+    case 1: // Engine
+        snprintf(key, sizeof(key), "1:%d:%s", g_langEt ? 1 : 0, g_rawEng);
+        if (!force && g_lastRenderedSlot == slot && strcmp(key, g_lastRenderedKey) == 0) return false;
+        pngLen = ds_chart::renderEngineDpfPng(g_curEd, g_pngBuf, g_langEt);
+        break;
+    case 2: // Perf
+        snprintf(key, sizeof(key), "2:%d:%s", g_langEt ? 1 : 0, g_rawPerf);
+        if (!force && g_lastRenderedSlot == slot && strcmp(key, g_lastRenderedKey) == 0) return false;
+        pngLen = ds_chart::renderPerfTimerPng(g_curPd, g_pngBuf, g_langEt);
+        break;
+    case 3: // Sport
+        snprintf(key, sizeof(key), "3:%d:%s", g_langEt ? 1 : 0, g_rawSport);
+        if (!force && g_lastRenderedSlot == slot && strcmp(key, g_lastRenderedKey) == 0) return false;
+        pngLen = ds_chart::renderSportTurboPng(g_curSd, g_pngBuf, g_langEt);
+        break;
+    case 4: // Injectors
+        snprintf(key, sizeof(key), "4:%d:%s", g_langEt ? 1 : 0, g_rawInj);
+        if (!force && g_lastRenderedSlot == slot && strcmp(key, g_lastRenderedKey) == 0) return false;
+        pngLen = ds_chart::renderInjectorsPng(g_curId, g_pngBuf, g_langEt);
+        break;
+    case 5: // Battery
+        snprintf(key, sizeof(key), "5:%d:%s", g_langEt ? 1 : 0, g_rawBatt);
+        if (!force && g_lastRenderedSlot == slot && strcmp(key, g_lastRenderedKey) == 0) return false;
+        pngLen = ds_chart::renderBatteryIbsPng(g_curBd, g_pngBuf, g_langEt);
+        break;
+    case 6: // DTC
+        snprintf(key, sizeof(key), "6:%d:%s", g_langEt ? 1 : 0, g_rawDtc);
+        if (!force && g_lastRenderedSlot == slot && strcmp(key, g_lastRenderedKey) == 0) return false;
+        pngLen = ds_chart::renderDtcPng(g_curDd, g_pngBuf, g_langEt);
+        break;
+    case 7: { // Car X-Ray
+        snprintf(key, sizeof(key), "7:%.0f,%.0f,%.0f,%.0f,%.0f,%.0f,%d,%.1f,%.0f,%.1f,%.0f,%.2f,%.2f,%d",
                  g_curEd.coolantC, g_curEd.oilC, g_curEd.egsOilC, g_curEd.extC, g_curEd.sootG, g_curEd.dpfTempC,
                  g_curEd.regenActive, g_curEd.boostBar, g_curBd.socPct, g_curBd.voltageV > 5.0 ? g_curBd.voltageV : g_curEd.battV,
                  g_cds.range, g_curSd.gLong, g_curSd.maxG, g_langEt ? 1 : 0);
-        if (!force && strcmp(xkey, g_lastXrayKey) == 0) return false;
-        snprintf(g_lastXrayKey, sizeof(g_lastXrayKey), "%s", xkey);
+        if (!force && g_lastRenderedSlot == slot && strcmp(key, g_lastRenderedKey) == 0) return false;
         ds_chart::CarXrayData xd;
         xd.coolantC = g_curEd.coolantC;
         xd.oilC = g_curEd.oilC;
@@ -442,14 +400,17 @@ static bool sendPageImage(int slot, bool force) {
         xd.maxG = g_curSd.maxG;
         xd.udsOk = g_curEd.udsOk;
         xd.battOk = g_curBd.udsOk;
-        unsigned pngLen = ds_chart::renderCarXrayPng(xd, g_pngBuf, g_langEt);
-        bmw::Image img(g_pngBuf, pngLen);
-        g_app->updateModel(910u, img);
-        return true;
+        pngLen = ds_chart::renderCarXrayPng(xd, g_pngBuf, g_langEt);
+        break;
     }
     default:
         return false;
     }
+    g_lastRenderedSlot = slot;
+    snprintf(g_lastRenderedKey, sizeof(g_lastRenderedKey), "%s", key);
+    bmw::Image img(g_pngBuf, pngLen);
+    g_app->updateModel(210u, img);
+    return true;
 }
 
 static int pageToSlot(unsigned page) {
@@ -510,18 +471,10 @@ static void refreshModels(bool forceChart = false) {
         fclose(f);
     }
 
-    /* Always prioritize the currently focused page first so it NEVER starves or stays black! */
+    /* Render ONLY the currently active page into the single shared raImageModel (210). */
     int activeSlot = pageToSlot(g_activePage);
     if (activeSlot >= 0) {
-        if (sendPageImage(activeSlot, forceChart)) return;
-    }
-    /* Otherwise rotate round-robin through all 8 pages so every page stays pre-warmed. */
-    for (int i = 0; i < 8; ++i) {
-        int s = (g_rrSlot + i) % 8;
-        if (sendPageImage(s, false)) {
-            g_rrSlot = (s + 1) % 8;
-            return;
-        }
+        sendPageImage(activeSlot, forceChart);
     }
 }
 
@@ -556,9 +509,9 @@ static bool onToggleLang(void*, const bmw::Parcel&) {
     g_langEt = !g_langEt;
     saveLang();
     applyLanguageTexts();
-    g_lastEngKey[0] = g_lastPerfKey[0] = g_lastSportKey[0] = '\0';
-    g_lastInjKey[0] = g_lastBattKey[0] = g_lastDtcKey[0] = g_lastXrayKey[0] = '\0';
-    refreshModels();
+    g_lastRenderedSlot = -1;
+    g_lastRenderedKey[0] = '\0';
+    refreshModels(true);
     return true;
 }
 

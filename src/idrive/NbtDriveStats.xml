@@ -41,28 +41,21 @@
       <raImageModel id="210"/>
 
       <textIdModel id="300" textId="300" preinst="false"/>
-      <raImageModel id="310"/>
       <textIdModel id="307" textId="307" preinst="false"/>
 
       <textIdModel id="400" textId="400" preinst="false"/>
-      <raImageModel id="410"/>
       <textIdModel id="401" textId="401" preinst="false"/>
 
       <textIdModel id="500" textId="500" preinst="false"/>
-      <raImageModel id="510"/>
 
       <textIdModel id="600" textId="600" preinst="false"/>
-      <raImageModel id="610"/>
 
       <textIdModel id="700" textId="700" preinst="false"/>
-      <raImageModel id="710"/>
 
       <textIdModel id="800" textId="800" preinst="false"/>
-      <raImageModel id="810"/>
       <textIdModel id="801" textId="801" preinst="false"/>
 
       <textIdModel id="900" textId="900" preinst="false"/>
-      <raImageModel id="910"/>
     </models>
     <hmiStates>
       <!-- Main Hub (page 10) -->
@@ -101,7 +94,7 @@
       <!-- Engine & DPF (page 30): Full-color visual BMW telemetry card + Refresh button -->
       <hmiState id="30" parentId="10" textModel="300" text="Engine &amp; DPF">
         <components>
-          <image id="320" model="310">
+          <image id="320" model="210">
             <properties>
               <property id="1" value="true"/>
               <property id="2" value="false"/>
@@ -116,7 +109,7 @@
       <!-- Performance Timer (page 40): 0-60, 0-100, 80-120 km/h -->
       <hmiState id="40" parentId="10" textModel="400" text="Performance Timer">
         <components>
-          <image id="420" model="410">
+          <image id="420" model="210">
             <properties>
               <property id="1" value="true"/>
               <property id="2" value="false"/>
@@ -131,7 +124,7 @@
       <!-- Sport & Turbo (page 50): M-Style Boost + Oil + G-Meter -->
       <hmiState id="50" parentId="10" textModel="500" text="Sport &amp; Turbo">
         <components>
-          <image id="520" model="510">
+          <image id="520" model="210">
             <properties>
               <property id="1" value="true"/>
               <property id="2" value="false"/>
@@ -146,7 +139,7 @@
       <!-- Injectors (page 60): 4/6-cyl smooth running corrections -->
       <hmiState id="60" parentId="10" textModel="600" text="Injectors">
         <components>
-          <image id="620" model="610">
+          <image id="620" model="210">
             <properties>
               <property id="1" value="true"/>
               <property id="2" value="false"/>
@@ -161,7 +154,7 @@
       <!-- Battery & IBS (page 70): SoC %, Voltage, Current, Temp -->
       <hmiState id="70" parentId="10" textModel="700" text="Battery &amp; IBS">
         <components>
-          <image id="720" model="710">
+          <image id="720" model="210">
             <properties>
               <property id="1" value="true"/>
               <property id="2" value="false"/>
@@ -176,7 +169,7 @@
       <!-- Fault Codes / DTC Reader (page 80): Read-only UDS 0x19 02 -->
       <hmiState id="80" parentId="10" textModel="800" text="Fault Codes">
         <components>
-          <image id="820" model="810">
+          <image id="820" model="210">
             <properties>
               <property id="1" value="true"/>
               <property id="2" value="false"/>
@@ -191,7 +184,7 @@
       <!-- Car X-Ray Live Overview (page 90): Top-down BMW F11 wireframe + live telemetry + G-meter -->
       <hmiState id="90" parentId="10" textModel="900" text="Car X-Ray">
         <components>
-          <image id="920" model="910">
+          <image id="920" model="210">
             <properties>
               <property id="1" value="true"/>
               <property id="2" value="false"/>
