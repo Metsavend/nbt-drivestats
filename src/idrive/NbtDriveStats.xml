@@ -18,6 +18,8 @@
       <raAction id="31"/>
       <raAction id="41"/>
       <raAction id="81"/>
+      <combinedAction id="82"><actions><raAction id="83"/><hmiAction id="84" target="85"/></actions></combinedAction>
+      <raAction id="86"/>
     </actions>
     <models>
       <textIdModel id="3" textId="3" preinst="false"/>
@@ -54,6 +56,11 @@
 
       <textIdModel id="800" textId="800" preinst="false"/>
       <textIdModel id="801" textId="801" preinst="false"/>
+      <raDataModel id="802"/>
+      <raListModel id="803"/>
+      <textIdModel id="850" textId="850" preinst="false"/>
+      <raDataModel id="852"/>
+      <raListModel id="854"/>
 
       <textIdModel id="900" textId="900" preinst="false"/>
     </models>
@@ -166,18 +173,20 @@
         </components>
       </hmiState>
 
-      <!-- Fault Codes / DTC Reader (page 80): Read-only UDS 0x19 02 -->
+      <!-- Fault Codes / DTC Reader (page 80): Scrollable ECU module list -->
       <hmiState id="80" parentId="10" textModel="800" text="Fault Codes">
         <components>
-          <image id="820" model="210">
-            <properties>
-              <property id="1" value="true"/>
-              <property id="2" value="false"/>
-              <property id="9" value="560"/>
-              <property id="10" value="260"/>
-            </properties>
-          </image>
-          <button id="816" action="81" model="801" text="Scan Fault Codes (Read-Only)"/>
+          <label id="810" model="802" text=""><properties><property id="1" value="true"/><property id="2" value="false"/></properties></label>
+          <button id="816" action="81" model="801" text="Scan All Modules (Read-Only)"/>
+          <list id="820" model="803" action="82"/>
+        </components>
+      </hmiState>
+
+      <!-- Module Faults (page 85): Scrollable fault codes for selected ECU -->
+      <hmiState id="85" parentId="80" textModel="850" text="Module Faults">
+        <components>
+          <label id="851" model="852" text=""><properties><property id="1" value="true"/><property id="2" value="false"/></properties></label>
+          <list id="853" model="854" action="86"/>
         </components>
       </hmiState>
 

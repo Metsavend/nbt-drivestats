@@ -37,7 +37,8 @@ def build_resources(out_dir):
         600: "Injectors",
         700: "Battery & IBS",
         800: "Fault Codes",
-        801: "Scan Fault Codes (Read-Only)",
+        801: "Scan All Modules (Read-Only)",
+        850: "Module Faults",
         900: "Car X-Ray",
         # Estonian (offset +1000)
         1100: "Sõidustatistika",
@@ -60,7 +61,8 @@ def build_resources(out_dir):
         1600: "Pihustid",
         1700: "Aku ja IBS",
         1800: "Veakoodid",
-        1801: "Skänni veakoode (Read-Only)",
+        1801: "Skänni kõik moodulid (Read-Only)",
+        1850: "Mooduli veakoodid",
         1900: "Auto ülevaade",
     }
     languages = ["de", "en-UK", "en-US", "es-US", "es-ES", "fr-FR", "fr-CA", "it", "pt", "ru"]

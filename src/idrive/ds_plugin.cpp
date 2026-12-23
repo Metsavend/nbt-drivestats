@@ -59,6 +59,7 @@ public:
     void updateModel(unsigned, bool);
     void updateModel(unsigned, const char*);
     void updateModel(unsigned, const Image&);
+    void updateModel(unsigned, const class DataTableBase&);
     bool start();
     void stop();
     void cdsAddPropertyChangedEventHandler(BasicString<char>&, unsigned, const CdsDelegate&);
@@ -66,6 +67,24 @@ public:
     void setProperty(unsigned, unsigned, const Parcel&);
 private:
     uint32_t opaque_[1024];
+};
+class Variant {
+public:
+    struct Box { virtual ~Box() {} virtual int type() const = 0; virtual Box* clone() const = 0; };
+    Box* obj;
+};
+template<class K, class V> class Map {
+public:
+    Map() : table_(0), hashSize_(17), count_(0), free_(0), blocks_(0), blockSize_(10) {}
+    V& operator[](const K&);
+private:
+    void* table_; unsigned hashSize_, count_; void* free_; void* blocks_; unsigned blockSize_;
+};
+class DataTableBase {
+public:
+    DataTableBase(Map<unsigned, Variant>*, unsigned);
+private:
+    unsigned char s_[16];
 };
 }
 
@@ -75,7 +94,79 @@ const char* const kCdsFile = "/fs/ram3/nbt-ds-cds.txt";
 const char* const kCdsTmp  = "/fs/ram3/nbt-ds-cds.tmp";
 const char* const kCmdFile = "/fs/ram3/nbt-ds-cmd";
 const char* const kStateFile = "/fs/ram3/nbt-ds-state.txt";
+const char* const kFaultsFile = "/fs/ram3/nbt-ds-faults.txt";
 const char* const kSlotLink = "/fs/ram3/nbt-ds-slot";
+
+struct TextCell : bmw::Variant::Box {
+    bmw::BasicString<char> v;
+    explicit TextCell(const char* s) : v(s) {}
+    int type() const { return 0x22; }
+    Box* clone() const { return new TextCell(*this); }
+};
+
+struct UiEcuFaults {
+    unsigned addr;
+    char tag[10];
+    char name[28];
+    int count;
+    unsigned int codes[32];
+    unsigned char status[32];
+};
+
+struct UiFaultScan {
+    int state;   /* 0=idle, 1=done, 2=scanning */
+    int done, total, found, faulty, totalDtcs;
+    int ecuCount;
+    UiEcuFaults ecus[32];
+};
+
+static UiFaultScan g_faultScan;
+static int g_selectedEcu = 0;
+static unsigned g_shownEcuListHash = 0;
+static unsigned g_shownFaultListHash = 0;
+static char g_shownEcuHdr[128] = "";
+static char g_shownFaultHdr[128] = "";
+
+static unsigned fnvStr(unsigned h, const char* s) {
+    for (; *s; ++s) h = (h ^ (unsigned char)*s) * 16777619u;
+    return h;
+}
+
+static bool loadFaultScan() {
+    FILE* f = fopen(kFaultsFile, "r");
+    if (!f) return false;
+    UiFaultScan ns;
+    memset(&ns, 0, sizeof(ns));
+    char line[256];
+    int cur = -1;
+    while (fgets(line, sizeof(line), f)) {
+        if (strncmp(line, "SCAN ", 5) == 0) {
+            sscanf(line + 5, "%d %d %d %d %d %d",
+                   &ns.state, &ns.done, &ns.total, &ns.found, &ns.faulty, &ns.totalDtcs);
+        } else if (strncmp(line, "ECU ", 4) == 0 && ns.ecuCount < 32) {
+            unsigned addr = 0;
+            char tag[10] = "", name[28] = "";
+            int cnt = 0;
+            if (sscanf(line + 4, "%x %9s %27s %d", &addr, tag, name, &cnt) >= 4) {
+                cur = ns.ecuCount++;
+                ns.ecus[cur].addr = addr;
+                snprintf(ns.ecus[cur].tag, sizeof(ns.ecus[cur].tag), "%s", tag);
+                snprintf(ns.ecus[cur].name, sizeof(ns.ecus[cur].name), "%s", name);
+                ns.ecus[cur].count = 0;
+            }
+        } else if (strncmp(line, "DTC ", 4) == 0 && cur >= 0 && ns.ecus[cur].count < 32) {
+            unsigned code = 0, st = 0;
+            if (sscanf(line + 4, "%x %x", &code, &st) == 2) {
+                int idx = ns.ecus[cur].count++;
+                ns.ecus[cur].codes[idx] = code;
+                ns.ecus[cur].status[idx] = (unsigned char)st;
+            }
+        }
+    }
+    fclose(f);
+    g_faultScan = ns;
+    return true;
+}
 
 static long long nowMs() {
     struct timespec ts;
@@ -414,8 +505,103 @@ static bool sendPageImage(int slot, bool force) {
 }
 
 static int pageToSlot(unsigned page) {
+    if (page == 80u || page == 85u) return -1; /* native scrollable lists, not PNG */
     if (page >= 20u && page <= 90u && (page % 10u) == 0u) return (int)(page / 10u) - 2;
     return -1;
+}
+
+static void refreshFaultLists(bool force) {
+    if (!g_app) return;
+    loadFaultScan();
+    if (g_activePage == 80u) {
+        char hdr[128];
+        if (g_faultScan.state == 2) {
+            snprintf(hdr, sizeof(hdr), g_langEt ? "Skannin mooduleid: %d / %d (%d leitud)..."
+                                                : "Scanning modules: %d / %d (%d found)...",
+                     g_faultScan.done, g_faultScan.total, g_faultScan.found);
+        } else if (g_faultScan.state == 1) {
+            snprintf(hdr, sizeof(hdr), g_langEt ? "Leitud %d moodulit | %d veaga (%d koodi kokku)"
+                                                : "Found %d ECUs | %d with faults (%d total)",
+                     g_faultScan.found, g_faultScan.faulty, g_faultScan.totalDtcs);
+        } else {
+            snprintf(hdr, sizeof(hdr), "%s", g_langEt ? "Vajuta 'Skanni koik moodulid' (26 ECU-d)"
+                                                      : "Press 'Scan All Modules' (26 BMW ECUs)");
+        }
+        if (force || strcmp(hdr, g_shownEcuHdr) != 0) {
+            g_app->updateModel(802u, hdr);
+            snprintf(g_shownEcuHdr, sizeof(g_shownEcuHdr), "%s", hdr);
+        }
+        char rows[33][96];
+        int nRows = 0;
+        if (g_faultScan.ecuCount == 0) {
+            snprintf(rows[0], sizeof(rows[0]), "%s",
+                     g_faultScan.state == 2
+                         ? (g_langEt ? "Skannimine kaib..." : "Scanning in progress...")
+                         : (g_langEt ? "Tulemusi pole veel - vajuta Skanni" : "No results yet - press Scan above"));
+            nRows = 1;
+        } else {
+            for (int i = 0; i < g_faultScan.ecuCount && nRows < 32; ++i) {
+                const UiEcuFaults& e = g_faultScan.ecus[i];
+                if (e.count > 0) {
+                    snprintf(rows[nRows++], sizeof(rows[0]),
+                             g_langEt ? "[!] %s (0x%02X) %s - %d viga"
+                                      : "[!] %s (0x%02X) %s - %d fault%s",
+                             e.tag, e.addr, e.name, e.count, e.count == 1 ? "" : "s");
+                } else {
+                    snprintf(rows[nRows++], sizeof(rows[0]), "[OK] %s (0x%02X) %s - OK",
+                             e.tag, e.addr, e.name);
+                }
+            }
+        }
+        unsigned h = 2166136261u ^ (g_langEt ? 1u : 0u);
+        for (int i = 0; i < nRows; ++i) h = fnvStr(h, rows[i]);
+        if (force || h != g_shownEcuListHash) {
+            bmw::Map<unsigned, bmw::Variant>* m = new bmw::Map<unsigned, bmw::Variant>[1];
+            for (unsigned r = 0; r < (unsigned)nRows; ++r) m[0][r].obj = new TextCell(rows[r]);
+            bmw::DataTableBase t(m, 1u);
+            g_app->updateModel(803u, t);
+            g_shownEcuListHash = h;
+        }
+    } else if (g_activePage == 85u) {
+        char hdr[128];
+        char rows[33][96];
+        int nRows = 0;
+        if (g_selectedEcu >= 0 && g_selectedEcu < g_faultScan.ecuCount) {
+            const UiEcuFaults& e = g_faultScan.ecus[g_selectedEcu];
+            snprintf(hdr, sizeof(hdr), g_langEt ? "%s (0x%02X) %s - %d veakoodi"
+                                                : "%s (0x%02X) %s - %d fault%s",
+                     e.tag, e.addr, e.name, e.count, e.count == 1 ? "" : "s");
+            if (e.count == 0) {
+                snprintf(rows[0], sizeof(rows[0]), "%s",
+                         g_langEt ? "[OK] Veakoode ei leitud" : "[OK] No fault codes stored");
+                nRows = 1;
+            } else {
+                for (int i = 0; i < e.count && nRows < 32; ++i) {
+                    const bool active = (e.status[i] & 0x01u) != 0 || (e.status[i] & 0x04u) != 0;
+                    const char* desc = ds_dtc::lookup(e.codes[i], g_langEt);
+                    snprintf(rows[nRows++], sizeof(rows[0]), "[%s] %06X - %s",
+                             active ? "ACT" : "STR", e.codes[i] & 0xFFFFFFu, desc);
+                }
+            }
+        } else {
+            snprintf(hdr, sizeof(hdr), "%s", g_langEt ? "Moodulit pole valitud" : "No module selected");
+            snprintf(rows[0], sizeof(rows[0]), "%s", g_langEt ? "Mine tagasi ja skanni" : "Go back and scan");
+            nRows = 1;
+        }
+        if (force || strcmp(hdr, g_shownFaultHdr) != 0) {
+            g_app->updateModel(852u, hdr);
+            snprintf(g_shownFaultHdr, sizeof(g_shownFaultHdr), "%s", hdr);
+        }
+        unsigned h = 2166136261u ^ (g_langEt ? 1u : 0u) ^ ((unsigned)g_selectedEcu << 8);
+        for (int i = 0; i < nRows; ++i) h = fnvStr(h, rows[i]);
+        if (force || h != g_shownFaultListHash) {
+            bmw::Map<unsigned, bmw::Variant>* m = new bmw::Map<unsigned, bmw::Variant>[1];
+            for (unsigned r = 0; r < (unsigned)nRows; ++r) m[0][r].obj = new TextCell(rows[r]);
+            bmw::DataTableBase t(m, 1u);
+            g_app->updateModel(854u, t);
+            g_shownFaultListHash = h;
+        }
+    }
 }
 
 static void refreshModels(bool forceChart = false) {
@@ -476,6 +662,9 @@ static void refreshModels(bool forceChart = false) {
     if (activeSlot >= 0) {
         sendPageImage(activeSlot, forceChart);
     }
+    if (g_activePage == 80u || g_activePage == 85u) {
+        refreshFaultLists(forceChart);
+    }
 }
 
 template<unsigned PAGE>
@@ -496,7 +685,7 @@ static void applyLanguageTexts() {
     unsigned off = g_langEt ? 1000u : 0u;
     static const unsigned kTextModels[] = {
         100u, 101u, 102u, 104u, 105u, 106u, 107u, 108u, 1090u,
-        200u, 203u, 204u, 300u, 307u, 400u, 401u, 500u, 600u, 700u, 800u, 801u, 900u
+        200u, 203u, 204u, 300u, 307u, 400u, 401u, 500u, 600u, 700u, 800u, 801u, 850u, 900u
     };
     for (size_t i = 0; i < sizeof(kTextModels) / sizeof(kTextModels[0]); ++i) {
         unsigned id = kTextModels[i];
@@ -538,6 +727,24 @@ static bool onResetPerf(void*, const bmw::Parcel&) {
 
 static bool onScanDtc(void*, const bmw::Parcel&) {
     sendCmd("scan_dtc");
+    refreshFaultLists(true);
+    return true;
+}
+
+static bool onSelectEcu(void*, const bmw::Parcel& p) {
+    const unsigned n = p.size();
+    const unsigned char* d = p.getRawData();
+    if (d && n >= 4) {
+        const unsigned char* v = d + n - 4;
+        int row = (int)((unsigned)v[0] << 24 | (unsigned)v[1] << 16 | (unsigned)v[2] << 8 | (unsigned)v[3]);
+        if (row >= 0 && row < g_faultScan.ecuCount) g_selectedEcu = row;
+    }
+    g_shownFaultListHash = 0;
+    g_shownFaultHdr[0] = '\0';
+    return true;
+}
+
+static bool onFaultRowClick(void*, const bmw::Parcel&) {
     return true;
 }
 
@@ -631,12 +838,16 @@ static void* createApp(void* disp, const char* name, const void* b1, const void*
     bmw::ActionDelegate dUds    = {&g_cds, onRefreshUds};
     bmw::ActionDelegate dPerf   = {&g_cds, onResetPerf};
     bmw::ActionDelegate dDtc    = {&g_cds, onScanDtc};
+    bmw::ActionDelegate dSelEcu = {&g_cds, onSelectEcu};
+    bmw::ActionDelegate dFltRow = {&g_cds, onFaultRowClick};
     g_app->addHandler(19u, dLang);
     g_app->addHandler(21u, dToggle);
     g_app->addHandler(22u, dReset);
     g_app->addHandler(31u, dUds);
     g_app->addHandler(41u, dPerf);
     g_app->addHandler(81u, dDtc);
+    g_app->addHandler(83u, dSelEcu);
+    g_app->addHandler(86u, dFltRow);
     bmw::ActionDelegate dF20 = {&g_cds, onPageFocus<20u>};
     bmw::ActionDelegate dF30 = {&g_cds, onPageFocus<30u>};
     bmw::ActionDelegate dF40 = {&g_cds, onPageFocus<40u>};
@@ -644,6 +855,7 @@ static void* createApp(void* disp, const char* name, const void* b1, const void*
     bmw::ActionDelegate dF60 = {&g_cds, onPageFocus<60u>};
     bmw::ActionDelegate dF70 = {&g_cds, onPageFocus<70u>};
     bmw::ActionDelegate dF80 = {&g_cds, onPageFocus<80u>};
+    bmw::ActionDelegate dF85 = {&g_cds, onPageFocus<85u>};
     bmw::ActionDelegate dF90 = {&g_cds, onPageFocus<90u>};
     g_app->addHandler(20u, 1u, dF20);
     g_app->addHandler(30u, 1u, dF30);
@@ -652,6 +864,7 @@ static void* createApp(void* disp, const char* name, const void* b1, const void*
     g_app->addHandler(60u, 1u, dF60);
     g_app->addHandler(70u, 1u, dF70);
     g_app->addHandler(80u, 1u, dF80);
+    g_app->addHandler(85u, 1u, dF85);
     g_app->addHandler(90u, 1u, dF90);
 
     g_app->start();
