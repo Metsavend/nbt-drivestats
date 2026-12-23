@@ -220,43 +220,66 @@ static void runDidProbe(UdsData& u) {
                             "via=%s", useMost ? "MOST" : "HSFZ");
 
     unsigned char b[32];
-    static const uint8_t kObdPids[] = { 0x0B, 0x0C, 0x23, 0x33, 0x3C, 0x42 };
+    FILE* plog = fopen("/fs/ram3/nbt-ds-probe.log", "w");
+    if (plog) fprintf(plog, "=== DriveStats Read-Only UDS/OBD Probe (via=%s) ===\n", useMost ? "MOST" : "HSFZ");
+
+    static const uint8_t kObdPids[] = {
+        0x04, 0x05, 0x0B, 0x0C, 0x0F, 0x10, 0x11, 0x23, 0x33, 0x3C, 0x42, 0x46, 0x5C, 0x6B, 0x78, 0x7A, 0x7C
+    };
     for (size_t i = 0; i < sizeof(kObdPids); ++i) {
-        int n = udsReadObdPid(s, HSFZ_ECU_DDE, kObdPids[i], b, sizeof(b), 400);
-        if (n > 0 && pos + 24 < sizeof(u.probeSummary)) {
-            pos += (size_t)snprintf(u.probeSummary + pos, sizeof(u.probeSummary) - pos, " P%02X=", kObdPids[i]);
-            for (int j = 0; j < n && j < 4 && pos + 4 < sizeof(u.probeSummary); ++j)
-                pos += (size_t)snprintf(u.probeSummary + pos, sizeof(u.probeSummary) - pos, "%02X", b[j]);
+        int n = udsReadObdPid(s, HSFZ_ECU_DDE, kObdPids[i], b, sizeof(b), 250);
+        if (n > 0) {
+            if (plog) {
+                fprintf(plog, "OBD P%02X (%d B):", kObdPids[i], n);
+                for (int j = 0; j < n && j < 16; ++j) fprintf(plog, " %02X", b[j]);
+                fprintf(plog, "\n");
+            }
+            if (pos + 24 < sizeof(u.probeSummary)) {
+                pos += (size_t)snprintf(u.probeSummary + pos, sizeof(u.probeSummary) - pos, " P%02X=", kObdPids[i]);
+                for (int j = 0; j < n && j < 4 && pos + 4 < sizeof(u.probeSummary); ++j)
+                    pos += (size_t)snprintf(u.probeSummary + pos, sizeof(u.probeSummary) - pos, "%02X", b[j]);
+            }
         }
     }
 
     struct ProbeItem { uint8_t ecu; uint16_t did; };
     static const ProbeItem kDids[] = {
-        /* DDE 0x12 */
-        {0x12, 0x4100}, {0x12, 0x4101}, {0x12, 0x4102}, {0x12, 0x4110}, {0x12, 0x4200},
-        {0x12, 0x4300}, {0x12, 0x4400}, {0x12, 0x4401}, {0x12, 0x4402}, {0x12, 0x4500},
-        {0x12, 0x4530}, {0x12, 0x4531}, {0x12, 0x4532}, {0x12, 0x4534}, {0x12, 0x4535},
-        {0x12, 0x4807}, {0x12, 0x5803}, {0x12, 0x5805}, {0x12, 0x580D},
-        {0x12, 0x5811}, {0x12, 0x5812}, {0x12, 0x5813}, {0x12, 0x5814},
-        {0x12, 0x5821}, {0x12, 0x5822}, {0x12, 0x5824}, {0x12, 0x5825}, {0x12, 0x5826},
-        {0x12, 0x5840}, {0x12, 0x5841}, {0x12, 0x5842},
-        /* EGS 0x18 (ZF 8HP) */
-        {0x18, 0x5903}, {0x18, 0x5904}, {0x18, 0x4000}, {0x18, 0x4001}, {0x18, 0x4002},
-        {0x18, 0x2001}, {0x18, 0x2002}, {0x18, 0x2003},
-        /* JBBF 0x00 / CAS-FEM 0x40 (Battery IBS) */
-        {0x00, 0x4000}, {0x00, 0x4001}, {0x00, 0x4010}, {0x00, 0x4020},
-        {0x00, 0xD000}, {0x00, 0xD001}, {0x00, 0xD010}, {0x00, 0xD020}, {0x00, 0xD100},
-        {0x40, 0x4000}, {0x40, 0xD000}, {0x40, 0xD010}, {0x40, 0xD020}
+        /* DDE 0x12: Bosch DDE7/DDE8 known F-series ranges (DPF, injectors, IBS, rail, boost) */
+        {0x12, 0x4201}, {0x12, 0x4202}, {0x12, 0x4203}, {0x12, 0x4204}, {0x12, 0x4205}, {0x12, 0x4206},
+        {0x12, 0x4207}, {0x12, 0x4208}, {0x12, 0x4209}, {0x12, 0x420A}, {0x12, 0x420B}, {0x12, 0x420C},
+        {0x12, 0x4301}, {0x12, 0x4302}, {0x12, 0x4303}, {0x12, 0x4304}, {0x12, 0x4305}, {0x12, 0x4306},
+        {0x12, 0x4403}, {0x12, 0x4404}, {0x12, 0x4405}, {0x12, 0x4406},
+        {0x12, 0x4600}, {0x12, 0x4601}, {0x12, 0x4602}, {0x12, 0x4603}, {0x12, 0x4604}, {0x12, 0x4605},
+        {0x12, 0x4A00}, {0x12, 0x4A01}, {0x12, 0x4A02}, {0x12, 0x4A03}, {0x12, 0x4A04},
+        {0x12, 0xD000}, {0x12, 0xD001}, {0x12, 0xD002}, {0x12, 0xD003}, {0x12, 0xD004}, {0x12, 0xD005},
+        {0x12, 0xD006}, {0x12, 0xD007}, {0x12, 0xD008}, {0x12, 0xD010}, {0x12, 0xD011}, {0x12, 0xD012},
+        {0x12, 0xD013}, {0x12, 0xD014}, {0x12, 0xD015}, {0x12, 0xD020}, {0x12, 0xD100}, {0x12, 0xD101},
+        /* EGS 0x18 (ZF 8HP ATF oil temp & live status) */
+        {0x18, 0x2000}, {0x18, 0x2004}, {0x18, 0x2005}, {0x18, 0x2006}, {0x18, 0x2007}, {0x18, 0x2008},
+        {0x18, 0x2010}, {0x18, 0x2015}, {0x18, 0x201A}, {0x18, 0x4003}, {0x18, 0x4004}, {0x18, 0x4005},
+        {0x18, 0xD000}, {0x18, 0xD006}, {0x18, 0xD007}, {0x18, 0xD010},
+        /* JBBF 0x00 / ZGW 0x10 / CAS 0x40 (Battery IBS SoC / Current) */
+        {0x00, 0x4002}, {0x00, 0x4003}, {0x00, 0x4004}, {0x00, 0x4005}, {0x00, 0xD002}, {0x00, 0xD003},
+        {0x10, 0x4000}, {0x10, 0x4001}, {0x10, 0xD000}, {0x10, 0xD001},
+        {0x40, 0x4001}, {0x40, 0x4002}, {0x40, 0xD001}, {0x40, 0xD002}
     };
     for (size_t i = 0; i < sizeof(kDids) / sizeof(kDids[0]); ++i) {
-        int n = udsReadDid(s, kDids[i].ecu, kDids[i].did, b, sizeof(b), 350);
-        if (n > 0 && pos + 24 < sizeof(u.probeSummary)) {
-            pos += (size_t)snprintf(u.probeSummary + pos, sizeof(u.probeSummary) - pos,
-                                    " %02X:%04X=", kDids[i].ecu, kDids[i].did);
-            for (int j = 0; j < n && j < 6 && pos + 4 < sizeof(u.probeSummary); ++j)
-                pos += (size_t)snprintf(u.probeSummary + pos, sizeof(u.probeSummary) - pos, "%02X", b[j]);
+        int n = udsReadDid(s, kDids[i].ecu, kDids[i].did, b, sizeof(b), 200);
+        if (n > 0) {
+            if (plog) {
+                fprintf(plog, "UDS %02X:%04X (%d B):", kDids[i].ecu, kDids[i].did, n);
+                for (int j = 0; j < n && j < 16; ++j) fprintf(plog, " %02X", b[j]);
+                fprintf(plog, "\n");
+            }
+            if (pos + 24 < sizeof(u.probeSummary)) {
+                pos += (size_t)snprintf(u.probeSummary + pos, sizeof(u.probeSummary) - pos,
+                                        " %02X:%04X=", kDids[i].ecu, kDids[i].did);
+                for (int j = 0; j < n && j < 6 && pos + 4 < sizeof(u.probeSummary); ++j)
+                    pos += (size_t)snprintf(u.probeSummary + pos, sizeof(u.probeSummary) - pos, "%02X", b[j]);
+            }
         }
     }
+    if (plog) fclose(plog);
     if (s >= 0) close(s);
     u.probeDone = true;
     printf("[DriveStats Probe] %s\n", u.probeSummary);
