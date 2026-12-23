@@ -570,11 +570,11 @@ static void refreshFaultLists(bool force) {
                 const UiEcuFaults& e = g_faultScan.ecus[i];
                 if (e.count > 0) {
                     snprintf(rows[nRows++], sizeof(rows[0]),
-                             g_langEt ? "[!] %s (0x%02X) %s - %d viga"
-                                      : "[!] %s (0x%02X) %s - %d fault%s",
-                             e.tag, e.addr, e.name, e.count, e.count == 1 ? "" : "s");
+                             g_langEt ? "[!] %s (%02X) %s - %d"
+                                      : "[!] %s (%02X) %s - %d",
+                             e.tag, e.addr, e.name, e.count);
                 } else {
-                    snprintf(rows[nRows++], sizeof(rows[0]), "[OK] %s (0x%02X) %s - OK",
+                    snprintf(rows[nRows++], sizeof(rows[0]), "[OK] %s (%02X) %s",
                              e.tag, e.addr, e.name);
                 }
             }
@@ -590,23 +590,38 @@ static void refreshFaultLists(bool force) {
         }
     } else if (g_activePage == 85u) {
         char hdr[128];
-        char rows[33][96];
+        char rows[96][64];
         int nRows = 0;
         if (g_selectedEcu >= 0 && g_selectedEcu < g_faultScan.ecuCount) {
             const UiEcuFaults& e = g_faultScan.ecus[g_selectedEcu];
-            snprintf(hdr, sizeof(hdr), g_langEt ? "%s (0x%02X) %s - %d veakoodi"
-                                                : "%s (0x%02X) %s - %d fault%s",
+            snprintf(hdr, sizeof(hdr), g_langEt ? "%s (%02X) %s - %d veakoodi"
+                                                : "%s (%02X) %s - %d fault%s",
                      e.tag, e.addr, e.name, e.count, e.count == 1 ? "" : "s");
             if (e.count == 0) {
                 snprintf(rows[0], sizeof(rows[0]), "%s",
                          g_langEt ? "[OK] Veakoode ei leitud" : "[OK] No fault codes stored");
                 nRows = 1;
             } else {
-                for (int i = 0; i < e.count && nRows < 32; ++i) {
+                for (int i = 0; i < e.count && nRows < 92; ++i) {
                     const bool active = (e.status[i] & 0x01u) != 0 || (e.status[i] & 0x04u) != 0;
                     const char* desc = ds_dtc::lookup(e.codes[i], g_langEt);
-                    snprintf(rows[nRows++], sizeof(rows[0]), "[%s] %06X - %s",
-                             active ? "ACT" : "STR", e.codes[i] & 0xFFFFFFu, desc);
+                    snprintf(rows[nRows++], sizeof(rows[0]), "%d) [%s] %06X",
+                             i + 1, active ? "ACT" : "STR", e.codes[i] & 0xFFFFFFu);
+                    /* Word-wrap description into ~34-char lines so nothing truncates on iDrive */
+                    const char* p = desc;
+                    while (*p && nRows < 95) {
+                        while (*p == ' ') ++p;
+                        if (!*p) break;
+                        int len = (int)strlen(p);
+                        int take = len;
+                        if (take > 34) {
+                            take = 34;
+                            while (take > 12 && p[take] != ' ') --take;
+                            if (p[take] != ' ') take = 34;
+                        }
+                        snprintf(rows[nRows++], sizeof(rows[0]), "   %.*s", take, p);
+                        p += take;
+                    }
                 }
             }
         } else {
