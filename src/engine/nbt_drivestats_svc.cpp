@@ -190,6 +190,10 @@ struct UdsData {
     double battSocPct;
     double battTempC;
     double egsOilC;
+    char egsGear[16];
+    char egsLockup[16];
+    double iatC;
+    double ambC;
     int cylCount;
     double injCorr[6];
     bool dtcScanned;
@@ -322,6 +326,10 @@ static void pollUds(UdsData& u) {
     if (n >= 2) { u.battV = (((unsigned)b[0] << 8) | b[1]) * 0.001; any = true; }
     n = udsReadObdPid(s, HSFZ_ECU_DDE, 0x3C, b, sizeof(b), 600);
     if (n >= 2) { u.dpfTempC = (((unsigned)b[0] << 8) | b[1]) * 0.1 - 40.0; any = true; }
+    n = udsReadObdPid(s, HSFZ_ECU_DDE, 0x0F, b, sizeof(b), 600);
+    if (n >= 1) { u.iatC = (double)b[0] - 40.0; any = true; }
+    n = udsReadObdPid(s, HSFZ_ECU_DDE, 0x46, b, sizeof(b), 600);
+    if (n >= 1) { u.ambC = (double)b[0] - 40.0; any = true; }
 
     /* DDE 0x12: DPF soot mass (try 0x4530 then 0x5821) */
     n = udsReadDid(s, HSFZ_ECU_DDE, 0x4530, b, sizeof(b), 700);
@@ -356,10 +364,37 @@ static void pollUds(UdsData& u) {
     n = udsReadDid(s, HSFZ_ECU_DDE, 0x580D, b, sizeof(b), 700);
     if (n >= 2) { u.battV = (((unsigned)b[0] << 8) | b[1]) * 0.001; any = true; }
 
-    /* EGS 0x18: ZF 8HP Gearbox oil temp */
+    /* EGS 0x18: ZF 8HP Gearbox oil temp + live gear (0x4004) + torque converter lockup (0x4003) */
     n = udsReadDid(s, HSFZ_ECU_EGS, 0x5903, b, sizeof(b), 700);
     if (n < 1) n = udsReadDid(s, HSFZ_ECU_EGS, 0x5904, b, sizeof(b), 700);
     if (n >= 1) { u.egsOilC = (double)b[0] - 40.0; any = true; }
+
+    n = udsReadDid(s, HSFZ_ECU_EGS, 0x4004, b, sizeof(b) - 1, 600);
+    if (n >= 1) {
+        b[n] = 0;
+        const char* gs = (const char*)b;
+        if (gs[0] >= '1' && gs[0] <= '8') snprintf(u.egsGear, sizeof(u.egsGear), "%cG", gs[0]);
+        else if (strstr(gs, "R") || strstr(gs, "r")) snprintf(u.egsGear, sizeof(u.egsGear), "R");
+        else if (strstr(gs, "N") || strstr(gs, "n")) snprintf(u.egsGear, sizeof(u.egsGear), "N");
+        else if (strstr(gs, "P") || strstr(gs, "p")) snprintf(u.egsGear, sizeof(u.egsGear), "P");
+        else snprintf(u.egsGear, sizeof(u.egsGear), "%.6s", gs);
+        any = true;
+    }
+
+    n = udsReadDid(s, HSFZ_ECU_EGS, 0x4003, b, sizeof(b) - 1, 600);
+    if (n >= 2) {
+        b[n] = 0;
+        const char* lk = (const char*)b;
+        if (strstr(lk, "geschlossen") || strstr(lk, "zu") || strstr(lk, "LOCK"))
+            snprintf(u.egsLockup, sizeof(u.egsLockup), "LOCK");
+        else if (strstr(lk, "schlupf") || strstr(lk, "geregelt") || strstr(lk, "SLIP"))
+            snprintf(u.egsLockup, sizeof(u.egsLockup), "SLIP");
+        else if (strstr(lk, "geoeffnet") || strstr(lk, "offen") || strstr(lk, "OPEN"))
+            snprintf(u.egsLockup, sizeof(u.egsLockup), "OPEN");
+        else
+            snprintf(u.egsLockup, sizeof(u.egsLockup), "%.6s", lk);
+        any = true;
+    }
 
     /* DDE 0x12: Injector smooth-running corrections (4-cyl N47 or 6-cyl N57, signed 16-bit * 0.01 mg/hub) */
     int foundCyls = 0;
@@ -634,6 +669,10 @@ static void writeState(const FuelRing& r1, const FuelRing& r10, const CdsData& c
             uds.connected ? 1 : 0, uds.regenActive,
             uds.sootG, uds.ashG, uds.dpfTempC, uds.lastRegenKm,
             uds.boostBar, uds.railBar, uds.battV);
+    fprintf(f, "egs_raw=%s,%s,%.1f\n",
+            uds.egsGear[0] ? uds.egsGear : "-",
+            uds.egsLockup[0] ? uds.egsLockup : "-",
+            uds.iatC);
     fprintf(f, "perf_raw=%.1f,%d,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f\n",
             cds.speedKmh, perf.state, perf.curSec,
             perf.last0_60, perf.last0_100, perf.last80_120,

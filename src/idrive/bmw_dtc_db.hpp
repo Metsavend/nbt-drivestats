@@ -326,8 +326,54 @@ static const Entry kDb[] = {
     { 0x80268E, "Gear selector P button sticking", "Gear selector P button sticking" },
     { 0x802692, "Gear selector sensor fault", "Gear selector sensor fault" },
     { 0x802694, "Gear selector sensors fault", "Gear selector sensors fault" },
-    { 0x801400, "iDrive controller position not plausible", "iDrive controller position not plausible" },
-    { 0x801405, "iDrive controller: voltage too low", "iDrive controller: voltage too low" },
+    { 0x801400, "iDrive controller position not plausible", "iDrive nupu asendi viga" },
+    { 0x801405, "iDrive controller: voltage too low", "iDrive nupp: pinge liiga madal" },
+
+    /* --- Car-verified F10/F11/F30 multi-ECU DTCs (DDE, ICM, ACSM, JBBF, ZGW, CAS, FRM, KOMBI, IHKA, SMFA) --- */
+    { 0x279800, "Active radiator grille shutter: opening limit too early", "Aktiivse radiaatoriribi piirviga" },
+    { 0x29EA00, "Charge air cooler efficiency / plausibility", "Vahejahuti (intercooler) efektiivsuse viga" },
+    { 0xCD9401, "DDE: no CAN message from IHKA climate", "DDE: puudub CAN side IHKA kliimaga" },
+    { 0xCD9482, "DDE: no CAN message from IHKA (status)", "DDE: puudub IHKA olekuteade CAN siinil" },
+    { 0x030852, "ICM: chassis / driving dynamics bus fault", "ICM: veermiku / soidudunaamika sideviga" },
+    { 0x930B8F, "ACSM: passenger seat occupancy sensor open circuit", "ACSM: korvalistuja istmeanduri katkestus" },
+    { 0x8020E6, "JBBF: battery startability limit reached (ignition on)", "JBBF: aku kaivituspiir saavutatud (suude sees)" },
+    { 0x8020E7, "JBBF: Terminal 30B active too long / startability limit", "JBBF: klemm 30B liiga kaua aktiivne" },
+    { 0xC90D60, "JBBF: AUC air quality sensor internal fault", "JBBF: AUC ohukvaliteedi anduri sisemine viga" },
+    { 0xC91402, "JBBF: no message (water valves) from IHKA", "JBBF: puudub veeklappide teade IHKA-st" },
+    { 0xC91404, "JBBF: climate status timeout from IHKA", "JBBF: IHKA kliima olekuteate aegumine" },
+    { 0x801C15, "ZGW: failed to enter sleep mode (Terminal 30B)", "ZGW: auto ei lainud unereziimi (kl 30B)" },
+    { 0x801C60, "ZGW: FlexRay bus initialization missing", "ZGW: FlexRay siini initsialiseerimine puudub" },
+    { 0x9307C2, "CAS: Start-Stop button oblique / sticking press", "CAS: Start-Stop nupu ebauhtlane vajutus" },
+    { 0x800F50, "FRM: bi-xenon shutter flap short circuit", "FRM: bi-xenon katiku luhis" },
+    { 0x800FD0, "FRM: left side-marker / parking light faulty", "FRM: vasak pargituli / gabariit vigane" },
+    { 0x800FD2, "FRM: right side-marker / parking light faulty", "FRM: parem pargituli / gabariit vigane" },
+    { 0xB7F694, "KOMBI: cluster display backlight short to B+", "KOMBI: spidomeetri taustavalguse luhis B+" },
+    { 0x8011CE, "IHKA: blower / motor driver voltage below range", "IHKA: puhuri draiveri pinge alla normi" },
+    { 0x80120F, "IHKA: A/C LIN bus 1 communication / overtemp", "IHKA: kliima LIN1 siini side / ulekuumenemine" },
+    { 0x801210, "IHKA: A/C LIN bus 2 / refrigerant valve fault", "IHKA: kliima LIN2 siini / klapi viga" },
+    { 0xE70C2F, "IHKA: auxiliary / parking heater not responding", "IHKA: seisukute (Webasto) ei vasta" },
+    { 0xE71400, "IHKA: no message (ambient temp) from KOMBI", "IHKA: puudub valistemp teade KOMBI-st" },
+    { 0xE71401, "IHKA: no message (dimming / brightness) from FRM", "IHKA: puudub taustavalguse teade FRM-ist" },
+    { 0xE71402, "IHKA: no message (vehicle speed) from ICM/DSC", "IHKA: puudub kiiruse teade ICM/DSC-st" },
+    { 0xE71403, "IHKA: no message (engine status) from DDE/DME", "IHKA: puudub mootori oleku teade DDE-st" },
+    { 0xE71407, "IHKA: no message (driver seat status) from SMFA", "IHKA: puudub juhiistme oleku teade SMFA-st" },
+    { 0xE71408, "IHKA: no message (passenger seat status) from SMBF", "IHKA: puudub korvalistme oleku teade" },
+    { 0xE71409, "IHKA: no message (A/C refrigerant pressure) from JBE", "IHKA: puudub kliima surve teade JBE-st" },
+    { 0xE7140A, "IHKA: no message (terminal status) from CAS", "IHKA: puudub klemmi oleku teade CAS-ist" },
+    { 0xE7140B, "IHKA: no message (rear window defroster) from JBE", "IHKA: puudub tagaklaasisoojenduse teade" },
+    { 0xE7140C, "IHKA: no message (power management) from DDE/JBE", "IHKA: puudub energiahalduse teade" },
+    { 0xE7140E, "IHKA: no message (climate operation) from HU", "IHKA: puudub kliima juhtimise teade HU-st" },
+    { 0xE7140F, "IHKA: no message (sun/solar sensor) on bus", "IHKA: puudub paikesesensori teade" },
+    { 0xE71410, "IHKA: no message (coolant temp) from DDE/DME", "IHKA: puudub jahutusvedeliku temp teade" },
+    { 0xE71411, "IHKA: no message (AUC / fogging sensor) from JBE", "IHKA: puudub AUC / uduanduri teade JBE-st" },
+    { 0xE71412, "IHKA: no message (door / window status) from FRM", "IHKA: puudub uste / akende oleku teade" },
+    { 0xE71413, "IHKA: no message (steering wheel heat) on bus", "IHKA: puudub roolisoojenduse teade" },
+    { 0xE71414, "IHKA: no message (rear climate) on bus", "IHKA: puudub tagumise kliima teade" },
+    { 0xE71415, "IHKA: no message (auxiliary water pump) on bus", "IHKA: puudub lisaveepumba teade" },
+    { 0xE71448, "IHKA: no message (Start-Stop MSA / AUC status)", "IHKA: puudub Start-Stop MSA / AUC teade" },
+    { 0x8029A6, "SMFA: driver seat cushion heating temp sensor faulty", "SMFA: juhiistme padja soojendusanduri viga" },
+    { 0x8029A9, "SMFA: driver seat backrest heating temp sensor faulty", "SMFA: juhiistme seljatoe soojendusanduri viga" },
+    { 0x802A07, "SMFA: driver seat switch block LIN variant mismatch", "SMFA: juhiistme lulitibloki LIN variandi viga" },
 };
 
 static inline const char* lookup(uint32_t code, bool et) {
@@ -337,6 +383,17 @@ static inline const char* lookup(uint32_t code, bool et) {
     }
     /* Prefix-based fallback by BMW subsystem */
     uint8_t hi = (uint8_t)((c >> 16) & 0xFFu);
+    uint16_t hi16 = (uint16_t)((c >> 8) & 0xFFFFu);
+    if (hi16 == 0xE714 || hi16 == 0xE70C) return et ? "IHKA KLIIMA CAN TEATE VIGA" : "IHKA CLIMATE CAN MESSAGE FAULT";
+    if (hi16 == 0x8011 || hi16 == 0x8012) return et ? "IHKA KLIIMA ANDURI/KLAPI VIGA" : "IHKA CLIMATE SENSOR/ACTUATOR FAULT";
+    if (hi16 == 0x8029 || hi16 == 0x802A) return et ? "SMFA JUHIISTME MOODULI VIGA" : "SMFA DRIVER SEAT MODULE FAULT";
+    if (hi16 == 0x800F) return et ? "FRM VALGUSTUSE MOODULI VIGA" : "FRM FOOTWELL LIGHTING FAULT";
+    if (hi16 == 0x801C) return et ? "ZGW GATEWAY / UNEREZIIMI VIGA" : "ZGW GATEWAY / SLEEP FAULT";
+    if (hi16 == 0x8020 || hi16 == 0xC914) return et ? "JBBF TOITE / KLIIMA SIDEVIGA" : "JBBF POWER / BUS COMM FAULT";
+    if (hi16 == 0x9307) return et ? "CAS KAIVITUS- / LUKUSTUSVIGA" : "CAS ACCESS / START FAULT";
+    if (hi16 == 0x930B) return et ? "ACSM TURVAPADJA / ISTMEANDURI VIGA" : "ACSM AIRBAG / RESTRAINT FAULT";
+    if (hi16 == 0xB7F6) return et ? "KOMBI SPIDOMEETRI VIGA" : "KOMBI INSTRUMENT CLUSTER FAULT";
+    if (hi16 == 0xB7F8 || hi16 == 0xE1C4) return et ? "HU-NBT MEEDIASUSTEEMI VIGA" : "HU-NBT HEAD UNIT FAULT";
     if (hi == 0x42) return et ? "ZF 8HP KAIGUKASTI VIGA" : "ZF 8HP GEARBOX FAULT";
     if (hi == 0xCF || hi == 0xCD) return et ? "CAN SIINI SIDEVIGA" : "CAN BUS COMM FAULT";
     if (hi >= 0x24 && hi <= 0x2C) return et ? "DDE MOOTORI VEAKOOD" : "DDE ENGINE FAULT";

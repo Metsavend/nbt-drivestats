@@ -356,6 +356,29 @@ static void parseEngRaw(const char* s, ds_chart::EngineDashData& d) {
     d.battV = vals[12];
 }
 
+static void parseEgsRaw(const char* s, ds_chart::EngineDashData& d) {
+    d.egsGear[0] = '\0';
+    d.egsLockup[0] = '\0';
+    if (!s || !s[0]) return;
+    const char* c1 = strchr(s, ',');
+    if (!c1) return;
+    size_t n1 = (size_t)(c1 - s);
+    if (n1 >= sizeof(d.egsGear)) n1 = sizeof(d.egsGear) - 1;
+    memcpy(d.egsGear, s, n1);
+    d.egsGear[n1] = '\0';
+    const char* p2 = c1 + 1;
+    const char* c2 = strchr(p2, ',');
+    if (c2) {
+        size_t n2 = (size_t)(c2 - p2);
+        if (n2 >= sizeof(d.egsLockup)) n2 = sizeof(d.egsLockup) - 1;
+        memcpy(d.egsLockup, p2, n2);
+        d.egsLockup[n2] = '\0';
+        d.iatC = atof(c2 + 1);
+    } else {
+        snprintf(d.egsLockup, sizeof(d.egsLockup), "%s", p2);
+    }
+}
+
 static void parsePerfRaw(const char* s, ds_chart::PerfDashData& d) {
     memset(&d, 0, sizeof(d));
     double vals[9];
@@ -440,7 +463,7 @@ static bool sendPageImage(int slot, bool force) {
         pngLen = ds_chart::renderFuelChartPng(g_curBars, g_interval10, g_pngBuf);
         break;
     case 1: // Engine
-        snprintf(key, sizeof(key), "1:%d:%s", g_langEt ? 1 : 0, g_rawEng);
+        snprintf(key, sizeof(key), "1:%d:%s:%s:%s", g_langEt ? 1 : 0, g_rawEng, g_curEd.egsGear, g_curEd.egsLockup);
         if (!force && g_lastRenderedSlot == slot && strcmp(key, g_lastRenderedKey) == 0) return false;
         pngLen = ds_chart::renderEngineDpfPng(g_curEd, g_pngBuf, g_langEt);
         break;
@@ -470,12 +493,13 @@ static bool sendPageImage(int slot, bool force) {
         pngLen = ds_chart::renderDtcPng(g_curDd, g_pngBuf, g_langEt);
         break;
     case 7: { // Car X-Ray
-        snprintf(key, sizeof(key), "7:%.0f,%.0f,%.0f,%.0f,%.0f,%.0f,%d,%.1f,%.0f,%.1f,%.0f,%.2f,%.2f,%d",
+        snprintf(key, sizeof(key), "7:%.0f,%.0f,%.0f,%.0f,%.0f,%.0f,%d,%.1f,%.0f,%.1f,%.0f,%.2f,%.2f,%d,%s,%s",
                  g_curEd.coolantC, g_curEd.oilC, g_curEd.egsOilC, g_curEd.extC, g_curEd.sootG, g_curEd.dpfTempC,
                  g_curEd.regenActive, g_curEd.boostBar, g_curBd.socPct, g_curBd.voltageV > 5.0 ? g_curBd.voltageV : g_curEd.battV,
-                 g_cds.range, g_curSd.gLong, g_curSd.maxG, g_langEt ? 1 : 0);
+                 g_cds.range, g_curSd.gLong, g_curSd.maxG, g_langEt ? 1 : 0, g_curEd.egsGear, g_curEd.egsLockup);
         if (!force && g_lastRenderedSlot == slot && strcmp(key, g_lastRenderedKey) == 0) return false;
         ds_chart::CarXrayData xd;
+        memset(&xd, 0, sizeof(xd));
         xd.coolantC = g_curEd.coolantC;
         xd.oilC = g_curEd.oilC;
         xd.egsOilC = g_curEd.egsOilC;
@@ -491,6 +515,8 @@ static bool sendPageImage(int slot, bool force) {
         xd.maxG = g_curSd.maxG;
         xd.udsOk = g_curEd.udsOk;
         xd.battOk = g_curBd.udsOk;
+        snprintf(xd.egsGear, sizeof(xd.egsGear), "%s", g_curEd.egsGear);
+        snprintf(xd.egsLockup, sizeof(xd.egsLockup), "%s", g_curEd.egsLockup);
         pngLen = ds_chart::renderCarXrayPng(xd, g_pngBuf, g_langEt);
         break;
     }
@@ -632,6 +658,9 @@ static void refreshModels(bool forceChart = false) {
             else if (strncmp(line, "eng_raw=", 8) == 0) {
                 snprintf(g_rawEng, sizeof(g_rawEng), "%s", line + 8);
                 parseEngRaw(g_rawEng, g_curEd);
+            }
+            else if (strncmp(line, "egs_raw=", 8) == 0) {
+                parseEgsRaw(line + 8, g_curEd);
             }
             else if (strncmp(line, "perf_raw=", 9) == 0) {
                 snprintf(g_rawPerf, sizeof(g_rawPerf), "%s", line + 9);

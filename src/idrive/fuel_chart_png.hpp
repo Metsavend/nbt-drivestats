@@ -333,6 +333,9 @@ struct EngineDashData {
     double boostBar;
     double railBar;
     double battV;
+    char egsGear[12];
+    char egsLockup[12];
+    double iatC;
 };
 
 /* 2. HD BMW-style Engine & DPF Telemetry Card PNG (560x260) */
@@ -408,11 +411,32 @@ static unsigned renderEngineDpfPng(const EngineDashData& d, uint8_t* outPng, boo
     ds_font::drawSmoothText(rgb, W, H, 216, 146, buf, 24, 248, 250, 255);
 
     drawCard(rgb, W, H, 376, 120, 172, 66);
-    fillRect(rgb, W, H, 384, 130, 5, 46, 95, 212, 255);
-    ds_font::drawSmoothText(rgb, W, H, 398, 128, et ? "ZF 8HP KAST" : "ZF 8HP ATF", 12, 155, 172, 192);
-    if (d.udsOk) snprintf(buf, sizeof(buf), "%.0f C", d.egsOilC);
-    else snprintf(buf, sizeof(buf), "-- C");
-    ds_font::drawSmoothText(rgb, W, H, 398, 146, buf, 24, 248, 250, 255);
+    bool tccLock = strcmp(d.egsLockup, "LOCK") == 0;
+    bool tccSlip = strcmp(d.egsLockup, "SLIP") == 0;
+    fillRect(rgb, W, H, 384, 130, 5, 46,
+             tccLock ? 55 : (tccSlip ? 250 : 95),
+             tccLock ? 225 : (tccSlip ? 175 : 212),
+             tccLock ? 130 : (tccSlip ? 50 : 255));
+    ds_font::drawSmoothText(rgb, W, H, 398, 128, et ? "ZF 8HP KAST" : "ZF 8HP GEARBOX", 12, 155, 172, 192);
+    if (d.udsOk && d.egsOilC > 1.0) {
+        snprintf(buf, sizeof(buf), "%.0f C", d.egsOilC);
+        ds_font::drawSmoothText(rgb, W, H, 398, 146, buf, 24, 248, 250, 255);
+        if (d.egsGear[0] && d.egsGear[0] != '-') {
+            snprintf(buf, sizeof(buf), "%s", d.egsGear);
+            ds_font::drawSmoothText(rgb, W, H, 498, 150, buf, 16, 115, 220, 255);
+        }
+    } else if (d.udsOk && d.egsGear[0] && d.egsGear[0] != '-') {
+        if (d.egsLockup[0] && d.egsLockup[0] != '-')
+            snprintf(buf, sizeof(buf), "%s %s", d.egsGear, d.egsLockup);
+        else
+            snprintf(buf, sizeof(buf), "%s", d.egsGear);
+        ds_font::drawSmoothText(rgb, W, H, 398, 148, buf, 20,
+                                tccLock ? 95 : (tccSlip ? 250 : 248),
+                                tccLock ? 235 : (tccSlip ? 185 : 250),
+                                tccLock ? 145 : (tccSlip ? 65 : 255));
+    } else {
+        ds_font::drawSmoothText(rgb, W, H, 398, 146, "-- C", 24, 160, 172, 190);
+    }
 
     /* Bottom Strip: Boost / Rail / Battery / Exterior */
     drawCard(rgb, W, H, 12, 196, 536, 54);
@@ -850,6 +874,8 @@ struct CarXrayData {
     double maxG;
     bool udsOk;
     bool battOk;
+    char egsGear[12];
+    char egsLockup[12];
 };
 
 static void blendRect(uint8_t* rgb, int W, int H, int x, int y, int w, int h,
@@ -905,11 +931,14 @@ static unsigned renderCarXrayPng(const CarXrayData& x, uint8_t* outPng, bool et 
     snprintf(buf, sizeof(buf), "%.0fC", x.oilC);
     ds_font::drawSmoothCentered(rgb, W, H, 108, 151, buf, 18, or_, og, ob);
 
-    /* 2. Mid-Front / Gearbox: ATF & Boost */
+    /* 2. Mid-Front / Gearbox: ATF or live ZF 8HP Gear/TCC & Boost */
     blendRect(rgb, W, H, 152, 76, 68, 42, 0, 0, 0, 145);
-    ds_font::drawSmoothCentered(rgb, W, H, 186, 79, et ? "KAST" : "ATF", 12, 165, 185, 205);
-    if (x.egsOilC > -20.0) snprintf(buf, sizeof(buf), "%.0fC", x.egsOilC);
-    else snprintf(buf, sizeof(buf), "--C");
+    ds_font::drawSmoothCentered(rgb, W, H, 186, 79, et ? "KAST" : "GEAR", 12, 165, 185, 205);
+    if (x.egsOilC > 1.0) snprintf(buf, sizeof(buf), "%.0fC", x.egsOilC);
+    else if (x.egsGear[0] && x.egsGear[0] != '-') {
+        if (strcmp(x.egsLockup, "LOCK") == 0) snprintf(buf, sizeof(buf), "%s L", x.egsGear);
+        else snprintf(buf, sizeof(buf), "%s", x.egsGear);
+    } else snprintf(buf, sizeof(buf), "--");
     ds_font::drawSmoothCentered(rgb, W, H, 186, 93, buf, 18, 125, 215, 255);
 
     blendRect(rgb, W, H, 152, 134, 68, 42, 0, 0, 0, 145);
