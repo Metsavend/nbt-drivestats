@@ -1,5 +1,10 @@
 # NBT-DriveStats
 
+[![Website](https://img.shields.io/badge/Website-nbt.metsavend.ee-1c69d4?style=for-the-badge&logo=googlechrome&logoColor=white)](https://nbt.metsavend.ee)
+[![Buy Me a Coffee](https://img.shields.io/badge/Support-Buy%20Me%20a%20Coffee-ff7a18?style=for-the-badge&logo=paypal&logoColor=white)](https://paypal.me/RainerTok)
+
+> **Website, Downloads & BMW NBT Manager (Android APK):** **[https://nbt.metsavend.ee](https://nbt.metsavend.ee)**
+
 ![NBT-DriveStats Live on BMW F11 NBT](docs/drivestats-showcase.jpg)
 
 Standalone BMW NBT (ID4, QNX 6.5.0 x86) iDrive app under **Vehicle information** providing live telemetry, BMW F11 Car X-Ray, Fuel History, Engine/DPF, Sport & Turbo, Performance Timer, Injectors, Battery & IBS, and Read-Only Fault Codes (DTC):
