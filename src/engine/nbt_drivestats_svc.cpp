@@ -500,39 +500,71 @@ static void scanDtcs(UdsData& u) {
 
     struct Target { unsigned char ecu; const char* tag; const char* name; };
     static const Target kTargets[] = {
+        /* Core powertrain & chassis (all BMW F-Series & MINI F56) */
         {0x12, "DDE",   "Engine"},
+        {0x13, "DME2",  "EngineBank2"},
         {0x18, "EGS",   "Gearbox"},
         {0x19, "VTG",   "xDrive"},
         {0x29, "DSC",   "Stability"},
         {0x2A, "EMF",   "ParkingBrake"},
         {0x30, "EPS",   "Steering"},
         {0x1C, "ICM",   "Chassis"},
+        {0x17, "EKP",   "FuelPump"},
+        {0x0B, "SCR",   "AdBlue"},
+        {0x0F, "GHAS",  "ActiveDiff"},
+        {0x0E, "SVT",   "Servotronic"},
+        {0x16, "AL",    "ActiveSteer"},
+        {0x2B, "HSR",   "RearSteer"},
+        {0x38, "EHC",   "AirSusp"},
+        {0x39, "VDM",   "DynChassis"},
+        {0x76, "EDC",   "Dampers"},
+        {0x5E, "GWS",   "GearSelector"},
+        {0x20, "RDC",   "TyrePressure"},
+        /* Body, safety, access & climate */
         {0x01, "ACSM",  "Airbag"},
         {0x00, "JBBF",  "JunctionBox"},
         {0x10, "ZGW",   "Gateway"},
-        {0x40, "CAS",   "KeysLocking"},
-        {0x72, "FRM",   "FootwellLights"},
+        {0x40, "CAS",   "CAS_FEM_BDC"},
+        {0x72, "FRM",   "FRM_REM"},
+        {0x02, "SZL",   "SteerColumn"},
+        {0x78, "IHKA",  "Climate"},
+        {0x79, "FKA",   "RearClimate"},
+        {0x0D, "HKFM",  "Tailgate"},
+        {0x6B, "HKL",   "TailgateAlt"},
+        {0x56, "FZD",   "Roof"},
+        {0x24, "CVM",   "Convertible"},
+        {0x50, "SINE",  "AlarmSiren"},
+        {0x71, "AHM",   "TowHitch"},
+        {0x6D, "SMFA",  "DriverSeat"},
+        {0x6E, "SMBF",  "PassSeat"},
+        /* Lighting */
+        {0x41, "STML",  "HeadlightL"},
+        {0x42, "STMR",  "HeadlightR"},
+        {0x43, "FLEL",  "LEDModuleL"},
+        {0x44, "FLER",  "LEDModuleR"},
+        {0x5F, "FLA",   "HighBeam"},
+        /* Displays, audio & telematics */
         {0x60, "KOMBI", "Cluster"},
         {0x3D, "HUD",   "HeadUpDisplay"},
         {0x63, "HU",    "HeadUnit"},
-        {0x78, "IHKA",  "Climate"},
+        {0x67, "ZBE",   "iDriveKnob"},
+        {0x35, "TBX",   "Touchbox"},
+        {0x37, "AMP",   "Amplifier"},
+        {0x3F, "ASD",   "ActiveSound"},
+        {0x61, "TCB",   "Telematics"},
+        {0x36, "CBX",   "ComboxMedia"},
+        {0x26, "RSE",   "RearEnt"},
+        /* Driver assistance & parking */
         {0x64, "PDC",   "ParkingSensors"},
         {0x2C, "PMA",   "ParkAssist"},
         {0x06, "TRSVC", "Cameras"},
         {0x5D, "KAFAS", "DriverCam"},
-        {0x17, "EKP",   "FuelPump"},
-        {0x0D, "HKFM",  "Tailgate"},
-        {0x6B, "HKL",   "TailgateAlt"},
-        {0x37, "AMP",   "Amplifier"},
-        {0x56, "FZD",   "Roof"},
-        {0x6D, "SMFA",  "DriverSeat"},
-        {0x20, "RDC",   "TyrePressure"},
-        {0x5E, "GWS",   "GearSelector"},
-        {0x67, "ZBE",   "iDriveKnob"},
-        {0x08, "SWW",   "BlindSpot"}
+        {0x08, "SWW",   "BlindSpot"},
+        {0x21, "ACC",   "RadarCruise"},
+        {0x57, "NVE",   "NightVision"}
     };
     const int kN = (int)(sizeof(kTargets) / sizeof(kTargets[0]));
-    static EcuFaultRec recs[40];
+    static EcuFaultRec recs[64];
     memset(recs, 0, sizeof(recs));
     for (int i = 0; i < kN; ++i) {
         recs[i].addr = kTargets[i].ecu;
@@ -557,13 +589,13 @@ static void scanDtcs(UdsData& u) {
                 close(hs);
             }
         } else if (useMost || s >= 0) {
-            int ms = (kTargets[t].ecu == HSFZ_ECU_DDE || kTargets[t].ecu == HSFZ_ECU_EGS) ? 700 : 320;
+            int ms = (kTargets[t].ecu == HSFZ_ECU_DDE || kTargets[t].ecu == HSFZ_ECU_EGS) ? 650 : 200;
             n = udsReadDtcs(s, kTargets[t].ecu, 0x0C, recs[t].codes, recs[t].status, 32, ms);
             if (n < 0 && (kTargets[t].ecu == HSFZ_ECU_DDE || kTargets[t].ecu == HSFZ_ECU_EGS)) {
-                n = udsReadDtcs(s, kTargets[t].ecu, 0x0F, recs[t].codes, recs[t].status, 32, 700);
+                n = udsReadDtcs(s, kTargets[t].ecu, 0x0F, recs[t].codes, recs[t].status, 32, 650);
             }
             if (n >= 0) {
-                int sn = udsReadDid(s, kTargets[t].ecu, 0xF150, sgbdBuf, sizeof(sgbdBuf), 250);
+                int sn = udsReadDid(s, kTargets[t].ecu, 0xF150, sgbdBuf, sizeof(sgbdBuf), 220);
                 if (sn >= 3) recs[t].sgbd = parseSgbdF150(sgbdBuf, sn);
             }
         }
@@ -578,7 +610,7 @@ static void scanDtcs(UdsData& u) {
             }
         }
         if ((t & 3) == 3) writeFaultsFile(2, t + 1, kN, recs, kN);
-        usleep(40000);
+        usleep(25000);
     }
     writeFaultsFile(1, kN, kN, recs, kN); /* state=1: done */
     u.dtcScanned = true;
@@ -613,11 +645,11 @@ static void clearDtcsCmd(UdsData& u, const CdsData& cds, const char* arg) {
     if (arg && strncmp(arg, "all", 3) == 0) {
         /* Clear every ECU that had faults in the last scan (read from kFaultsFile) */
         FILE* ff = fopen(kFaultsFile, "r");
-        unsigned char addrs[32];
+        unsigned char addrs[64];
         int nAddrs = 0;
         if (ff) {
             char line[128];
-            while (fgets(line, sizeof(line), ff) && nAddrs < 32) {
+            while (fgets(line, sizeof(line), ff) && nAddrs < 64) {
                 unsigned int addr = 0;
                 int cnt = 0;
                 char tag[16], nm[48];
