@@ -312,7 +312,7 @@ static void parseBarsCsv(const char* s, double out[15]) {
     }
 }
 
-static uint8_t g_pngBuf[480000];
+static uint8_t g_pngBuf[1200000];
 static int g_lastRenderedSlot = -1;
 static char g_lastRenderedKey[256] = "";
 static ds_chart::EngineDashData g_curEd;
@@ -325,6 +325,43 @@ static double g_curBars[15] = {-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1};
 static char g_rawBars[160] = "", g_rawEng[256] = "", g_rawPerf[256] = "", g_rawSport[256] = "";
 static char g_rawInj[256] = "", g_rawBatt[256] = "", g_rawDtc[256] = "";
 static unsigned g_activePage = 0;
+static int g_rateIdx = 0; /* 0=1000ms, 1=500ms, 2=250ms, 3=2000ms */
+static const int kRateMs[4] = {1000, 500, 250, 2000};
+static const char* const kRateFile = "/var/opt/hmi/data/rw/NbtDriveStatsRT/rate.txt";
+static int g_fsPage = 0; /* 0=X-Ray, 1=Sport, 2=Fuel, 3=Engine, 4=Perf, 5=Inj, 6=Batt */
+static int g_pollMs = 1000;
+static const unsigned kFsState = 95u;
+
+static void loadRate() {
+    FILE* f = fopen(kRateFile, "r");
+    if (!f) return;
+    int ms = 1000;
+    if (fscanf(f, "%d", &ms) == 1) {
+        for (int i = 0; i < 4; ++i) if (kRateMs[i] == ms) g_rateIdx = i;
+    }
+    fclose(f);
+}
+
+static void saveRate() {
+    FILE* f = fopen(kRateFile, "w");
+    if (!f) return;
+    fprintf(f, "%d\n", kRateMs[g_rateIdx]);
+    fclose(f);
+}
+
+static void applyRateText() {
+    if (!g_app) return;
+    unsigned off = g_langEt ? 1000u : 0u;
+    bmw::TextID tid(1096u + (unsigned)g_rateIdx + off);
+    g_app->updateModel(1096u, tid);
+}
+
+static void sendActiveRate(bool active) {
+    int ms = active ? kRateMs[g_rateIdx] : (kRateMs[g_rateIdx] > 1000 ? kRateMs[g_rateIdx] : 1000);
+    char c[24];
+    snprintf(c, sizeof(c), "rate %d", ms);
+    sendCmd(c);
+}
 
 static void parseCsvDoubles(const char* s, double* vals, int count) {
     for (int i = 0; i < count; ++i) vals[i] = 0.0;
@@ -530,6 +567,76 @@ static bool sendPageImage(int slot, bool force) {
     return true;
 }
 
+static int fsPageToSlot(int fsPage) {
+    static const int kMap[7] = {7, 3, 0, 1, 2, 4, 5};
+    if (fsPage < 0 || fsPage >= 7) return 7;
+    return kMap[fsPage];
+}
+
+static bool sendFullscreenImage(bool force) {
+    if (!g_app) return false;
+    int innerSlot = fsPageToSlot(g_fsPage);
+    char key[256];
+    snprintf(key, sizeof(key), "FS:%d:%d:%d:%.0f:%.2f:%s:%s:%s:%s:%s",
+             g_fsPage, g_langEt ? 1 : 0, g_pollMs, g_cds.speed, g_curSd.boostBar,
+             g_curEd.egsGear, g_rawEng, g_rawBars, g_rawPerf, g_rawBatt);
+    if (!force && g_lastRenderedSlot == 95 && strcmp(key, g_lastRenderedKey) == 0) return false;
+
+    /* Render inner 560x260/220 card first to populate ds_chart::g_lastCardRgb */
+    switch (innerSlot) {
+    case 0: ds_chart::renderFuelChartPng(g_curBars, g_interval10, g_pngBuf); break;
+    case 1: ds_chart::renderEngineDpfPng(g_curEd, g_pngBuf, g_langEt); break;
+    case 2: ds_chart::renderPerfTimerPng(g_curPd, g_pngBuf, g_langEt); break;
+    case 3: ds_chart::renderSportTurboPng(g_curSd, g_pngBuf, g_langEt); break;
+    case 4: ds_chart::renderInjectorsPng(g_curId, g_pngBuf, g_langEt); break;
+    case 5: ds_chart::renderBatteryIbsPng(g_curBd, g_pngBuf, g_langEt); break;
+    default: {
+        ds_chart::CarXrayData xd;
+        memset(&xd, 0, sizeof(xd));
+        xd.coolantC = g_curEd.coolantC; xd.oilC = g_curEd.oilC; xd.egsOilC = g_curEd.egsOilC;
+        xd.extC = g_curEd.extC; xd.sootG = g_curEd.sootG; xd.dpfTempC = g_curEd.dpfTempC;
+        xd.regenActive = g_curEd.regenActive; xd.boostBar = g_curEd.boostBar;
+        xd.socPct = g_curBd.socPct;
+        xd.battV = g_curBd.voltageV > 5.0 ? g_curBd.voltageV : g_curEd.battV;
+        xd.rangeKm = g_cds.range; xd.gLong = g_curSd.gLong; xd.maxG = g_curSd.maxG;
+        xd.udsOk = g_curEd.udsOk; xd.battOk = g_curBd.udsOk;
+        snprintf(xd.egsGear, sizeof(xd.egsGear), "%s", g_curEd.egsGear);
+        snprintf(xd.egsLockup, sizeof(xd.egsLockup), "%s", g_curEd.egsLockup);
+        ds_chart::renderCarXrayPng(xd, g_pngBuf, g_langEt);
+        break;
+    }
+    }
+
+    ds_chart::FullscreenMeta fm;
+    memset(&fm, 0, sizeof(fm));
+    fm.fsPage = g_fsPage;
+    fm.pollMs = g_pollMs;
+    fm.speedKmh = g_cds.speed > 0.1 ? g_cds.speed : g_curSd.speedKmh;
+    fm.boostBar = g_curSd.boostBar != 0.0 ? g_curSd.boostBar : g_curEd.boostBar;
+    fm.railBar = g_curEd.railBar;
+    fm.oilC = g_curEd.oilC > 1.0 ? g_curEd.oilC : g_curSd.oilC;
+    fm.coolantC = g_curEd.coolantC > 1.0 ? g_curEd.coolantC : g_curSd.coolantC;
+    fm.egsOilC = g_curEd.egsOilC;
+    fm.sootG = g_curEd.sootG;
+    fm.dpfTempC = g_curEd.dpfTempC;
+    fm.regenActive = g_curEd.regenActive;
+    fm.socPct = g_curBd.socPct;
+    fm.battV = g_curBd.voltageV > 5.0 ? g_curBd.voltageV : g_curEd.battV;
+    fm.liveL100 = g_curSd.liveL100;
+    fm.rangeKm = g_cds.range;
+    fm.maxG = g_curSd.maxG;
+    fm.udsOk = g_curEd.udsOk;
+    fm.battOk = g_curBd.udsOk;
+    snprintf(fm.egsGear, sizeof(fm.egsGear), "%s", g_curEd.egsGear);
+
+    unsigned pngLen = ds_chart::renderFullscreenCockpitPng(fm, g_pngBuf, g_langEt);
+    g_lastRenderedSlot = 95;
+    snprintf(g_lastRenderedKey, sizeof(g_lastRenderedKey), "%s", key);
+    bmw::Image img(g_pngBuf, pngLen);
+    g_app->updateModel(210u, img);
+    return true;
+}
+
 static int pageToSlot(unsigned page) {
     if (page == 80u || page == 85u) return -1; /* native scrollable lists, not PNG */
     if (page >= 20u && page <= 90u && (page % 10u) == 0u) return (int)(page / 10u) - 2;
@@ -702,14 +809,22 @@ static void refreshModels(bool forceChart = false) {
                 snprintf(g_rawDtc, sizeof(g_rawDtc), "%s", line + 8);
                 parseDtcRaw(g_rawDtc, g_curDd);
             }
+            else if (strncmp(line, "poll_ms=", 8) == 0) {
+                int pm = atoi(line + 8);
+                if (pm >= 250 && pm <= 2000) g_pollMs = pm;
+            }
         }
         fclose(f);
     }
 
     /* Render ONLY the currently active page into the single shared raImageModel (210). */
-    int activeSlot = pageToSlot(g_activePage);
-    if (activeSlot >= 0) {
-        sendPageImage(activeSlot, forceChart);
+    if (g_activePage == kFsState) {
+        sendFullscreenImage(forceChart);
+    } else {
+        int activeSlot = pageToSlot(g_activePage);
+        if (activeSlot >= 0) {
+            sendPageImage(activeSlot, forceChart);
+        }
     }
     if (g_activePage == 80u || g_activePage == 85u) {
         refreshFaultLists(forceChart);
@@ -722,10 +837,41 @@ static bool onPageFocus(void*, const bmw::Parcel& p) {
     p.readBool(focused);
     if (focused) {
         g_activePage = PAGE;
+        sendActiveRate(true);
         refreshModels(true);
     } else if (g_activePage == PAGE) {
         g_activePage = 0;
+        sendActiveRate(false);
     }
+    return true;
+}
+
+template<int FSPAGE>
+static bool onOpenFsTab(void*, const bmw::Parcel&) {
+    g_fsPage = FSPAGE;
+    g_lastRenderedSlot = -1;
+    g_lastRenderedKey[0] = '\0';
+    return true;
+}
+
+static bool onFsNext(void*, const bmw::Parcel&) {
+    g_fsPage = (g_fsPage + 1) % 7;
+    sendFullscreenImage(true);
+    return true;
+}
+
+static bool onFsPrev(void*, const bmw::Parcel&) {
+    g_fsPage = (g_fsPage + 6) % 7;
+    sendFullscreenImage(true);
+    return true;
+}
+
+static bool onToggleTurbo(void*, const bmw::Parcel&) {
+    g_rateIdx = (g_rateIdx + 1) % 4;
+    saveRate();
+    applyRateText();
+    sendActiveRate(g_activePage != 0u);
+    refreshModels(true);
     return true;
 }
 
@@ -733,14 +879,16 @@ static void applyLanguageTexts() {
     if (!g_app) return;
     unsigned off = g_langEt ? 1000u : 0u;
     static const unsigned kTextModels[] = {
-        100u, 101u, 102u, 104u, 105u, 106u, 107u, 108u, 1090u,
-        200u, 203u, 204u, 300u, 307u, 400u, 401u, 500u, 600u, 700u, 800u, 801u, 850u, 900u
+        100u, 101u, 102u, 104u, 105u, 106u, 107u, 108u, 1090u, 1095u,
+        200u, 203u, 204u, 300u, 307u, 400u, 401u, 500u, 600u, 700u, 800u, 801u, 850u, 900u,
+        950u, 963u, 966u
     };
     for (size_t i = 0; i < sizeof(kTextModels) / sizeof(kTextModels[0]); ++i) {
         unsigned id = kTextModels[i];
         bmw::TextID tid(id + off);
         g_app->updateModel(id, tid);
     }
+    applyRateText();
 }
 
 static bool onToggleLang(void*, const bmw::Parcel&) {
@@ -860,7 +1008,8 @@ public:
             if (fd >= 0) close(fd);
         }
         refreshModels();
-        g_app->post(this, 1000u);
+        unsigned nextMs = (g_activePage != 0u) ? (unsigned)kRateMs[g_rateIdx] : 1000u;
+        g_app->post(this, nextMs);
     }
 };
 
@@ -889,6 +1038,7 @@ static void* createApp(void* disp, const char* name, const void* b1, const void*
 
     /* BMW Delegate checks object != NULL before invoking stub! */
     loadLang();
+    loadRate();
     bmw::ActionDelegate dLang   = {&g_cds, onToggleLang};
     bmw::ActionDelegate dToggle = {&g_cds, onToggleInterval};
     bmw::ActionDelegate dReset  = {&g_cds, onResetHistory};
@@ -897,6 +1047,16 @@ static void* createApp(void* disp, const char* name, const void* b1, const void*
     bmw::ActionDelegate dDtc    = {&g_cds, onScanDtc};
     bmw::ActionDelegate dSelEcu = {&g_cds, onSelectEcu};
     bmw::ActionDelegate dFltRow = {&g_cds, onFaultRowClick};
+    bmw::ActionDelegate dFsNext = {&g_cds, onFsNext};
+    bmw::ActionDelegate dFsPrev = {&g_cds, onFsPrev};
+    bmw::ActionDelegate dTurbo  = {&g_cds, onToggleTurbo};
+    bmw::ActionDelegate dOpenXray = {&g_cds, onOpenFsTab<0>};
+    bmw::ActionDelegate dOpenFuel = {&g_cds, onOpenFsTab<2>};
+    bmw::ActionDelegate dOpenEng  = {&g_cds, onOpenFsTab<3>};
+    bmw::ActionDelegate dOpenPerf = {&g_cds, onOpenFsTab<4>};
+    bmw::ActionDelegate dOpenSprt = {&g_cds, onOpenFsTab<1>};
+    bmw::ActionDelegate dOpenInj  = {&g_cds, onOpenFsTab<5>};
+    bmw::ActionDelegate dOpenBatt = {&g_cds, onOpenFsTab<6>};
     g_app->addHandler(19u, dLang);
     g_app->addHandler(21u, dToggle);
     g_app->addHandler(22u, dReset);
@@ -905,6 +1065,16 @@ static void* createApp(void* disp, const char* name, const void* b1, const void*
     g_app->addHandler(81u, dDtc);
     g_app->addHandler(83u, dSelEcu);
     g_app->addHandler(86u, dFltRow);
+    g_app->addHandler(122u, dTurbo);
+    g_app->addHandler(962u, dFsNext);
+    g_app->addHandler(965u, dFsPrev);
+    g_app->addHandler(1100u, dOpenXray);
+    g_app->addHandler(1102u, dOpenFuel);
+    g_app->addHandler(1104u, dOpenEng);
+    g_app->addHandler(1106u, dOpenPerf);
+    g_app->addHandler(1108u, dOpenSprt);
+    g_app->addHandler(1110u, dOpenInj);
+    g_app->addHandler(1112u, dOpenBatt);
     bmw::ActionDelegate dF20 = {&g_cds, onPageFocus<20u>};
     bmw::ActionDelegate dF30 = {&g_cds, onPageFocus<30u>};
     bmw::ActionDelegate dF40 = {&g_cds, onPageFocus<40u>};
@@ -914,6 +1084,7 @@ static void* createApp(void* disp, const char* name, const void* b1, const void*
     bmw::ActionDelegate dF80 = {&g_cds, onPageFocus<80u>};
     bmw::ActionDelegate dF85 = {&g_cds, onPageFocus<85u>};
     bmw::ActionDelegate dF90 = {&g_cds, onPageFocus<90u>};
+    bmw::ActionDelegate dF95 = {&g_cds, onPageFocus<95u>};
     g_app->addHandler(20u, 1u, dF20);
     g_app->addHandler(30u, 1u, dF30);
     g_app->addHandler(40u, 1u, dF40);
@@ -923,9 +1094,11 @@ static void* createApp(void* disp, const char* name, const void* b1, const void*
     g_app->addHandler(80u, 1u, dF80);
     g_app->addHandler(85u, 1u, dF85);
     g_app->addHandler(90u, 1u, dF90);
+    g_app->addHandler(95u, 1u, dF95);
 
     g_app->start();
     if (g_langEt) applyLanguageTexts();
+    else applyRateText();
     launchBootScript();
 
     g_ticker = new (std::nothrow) Ticker();

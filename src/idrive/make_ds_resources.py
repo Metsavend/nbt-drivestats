@@ -1,8 +1,99 @@
 """Generate NbtDriveStats_ALL_Texts.zip and NbtDriveStats_ALL_Images.zip for BMW NBT RHMI."""
+import math
 import pathlib
+import struct
 import sys
 import zipfile
+import zlib
 import xml.etree.ElementTree as ET
+
+
+def _png_rgba(w, h, rgba):
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+    raw = bytearray()
+    for y in range(h):
+        raw.append(0)
+        raw.extend(rgba[y * w * 4:(y + 1) * w * 4])
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b"")
+
+
+def _make_toolbar_icons():
+    """Generate 4 crisp BMW-style white-on-transparent 48x48 RGBA toolbar icons:
+    1=Next (>), 2=Prev (<), 3=Refresh (circular arrow), 4=Speed/Rate (lightning bolt).
+    """
+    W = H = 48
+
+    def render(fn):
+        buf = bytearray(W * H * 4)
+        for y in range(H):
+            for x in range(W):
+                a = fn(x + 0.5, y + 0.5)
+                if a > 0.0:
+                    ai = min(255, max(0, int(a * 255 + 0.5)))
+                    o = (y * W + x) * 4
+                    buf[o] = 245; buf[o + 1] = 247; buf[o + 2] = 250; buf[o + 3] = ai
+        return _png_rgba(W, H, buf)
+
+    def dist_seg(px, py, x1, y1, x2, y2):
+        dx, dy = x2 - x1, y2 - y1
+        l2 = dx * dx + dy * dy
+        t = 0.0 if l2 == 0 else max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / l2))
+        return math.hypot(px - (x1 + t * dx), py - (y1 + t * dy))
+
+    def cov(d, r):
+        return max(0.0, min(1.0, r + 0.6 - d))
+
+    # 1: Next chevron (>)
+    icon_next = render(lambda x, y: max(
+        cov(dist_seg(x, y, 18, 12, 31, 24), 2.3),
+        cov(dist_seg(x, y, 31, 24, 18, 36), 2.3),
+    ))
+    # 2: Prev chevron (<)
+    icon_prev = render(lambda x, y: max(
+        cov(dist_seg(x, y, 30, 12, 17, 24), 2.3),
+        cov(dist_seg(x, y, 17, 24, 30, 36), 2.3),
+    ))
+    # 3: Refresh circular arrow
+    def fn_refresh(x, y):
+        cx, cy = 24.0, 24.0
+        r = math.hypot(x - cx, y - cy)
+        ang = math.degrees(math.atan2(y - cy, x - cx))  # -180..180
+        ring = cov(abs(r - 12.0), 2.0) if not (-65.0 < ang < 10.0) else 0.0
+        # Arrowhead near top-right (~-65 deg)
+        ax, ay = cx + 12.0 * math.cos(math.radians(-65)), cy + 12.0 * math.sin(math.radians(-65))
+        head = max(
+            cov(dist_seg(x, y, ax + 2, ay + 1, ax - 5, ay - 3), 2.0),
+            cov(dist_seg(x, y, ax + 2, ay + 1, ax - 3, ay + 6), 2.0),
+        )
+        return max(ring, head)
+    icon_refresh = render(fn_refresh)
+
+    # 4: Speed / Turbo Live lightning bolt
+    def fn_bolt(x, y):
+        return max(
+            cov(dist_seg(x, y, 27, 10, 17, 25), 2.4),
+            cov(dist_seg(x, y, 17, 25, 25, 25), 2.4),
+            cov(dist_seg(x, y, 25, 25, 21, 38), 2.4),
+            cov(dist_seg(x, y, 21, 38, 31, 22), 2.2),
+            cov(dist_seg(x, y, 31, 22, 24, 22), 2.2),
+        )
+    icon_rate = render(fn_bolt)
+
+    # 5: 1/10 km interval toggle icon (crisp "1/10" slash + bar)
+    def fn_interval(x, y):
+        return max(
+            # "1" on top-left
+            cov(dist_seg(x, y, 14, 11, 14, 23), 2.1),
+            cov(dist_seg(x, y, 11, 14, 14, 11), 2.0),
+            # diagonal slash "/"
+            cov(dist_seg(x, y, 16, 36, 32, 12), 2.0),
+            # "0" / small circle on bottom-right for "10"
+            cov(abs(math.hypot(x - 33.5, y - 31.0) - 5.5), 2.0),
+        )
+    icon_interval = render(fn_interval)
+    return {1: icon_next, 2: icon_prev, 3: icon_refresh, 4: icon_rate, 5: icon_interval}
 
 
 def build_resources(out_dir):
@@ -26,6 +117,11 @@ def build_resources(out_dir):
         107: "Battery & IBS",
         108: "Fault Codes (DTC Reader)",
         1090: "Car X-Ray (Live Overview)",
+        1095: "Live Cockpit (All Views)",
+        1096: "Live Rate: 1.0s (Normal)",
+        1097: "Live Rate: 0.5s (2 Hz Fast)",
+        1098: "Live Rate: 0.25s (4 Hz Turbo)",
+        1099: "Live Rate: 2.0s (Eco)",
         200: "Fuel History",
         203: "Reset Current History",
         204: "10 km interval (off = 1 km)",
@@ -40,6 +136,10 @@ def build_resources(out_dir):
         801: "Scan All Modules (Read-Only)",
         850: "Module Faults",
         900: "Car X-Ray",
+        950: "Drive Stats",
+        963: "Next View",
+        966: "Previous View",
+        970: "Exit Fullscreen",
         # Estonian (offset +1000)
         1100: "Sõidustatistika",
         1101: "Kütusekulu (1 km / 10 km)",
@@ -50,6 +150,11 @@ def build_resources(out_dir):
         1107: "Aku ja IBS",
         1108: "Veakoodid (DTC lugeja)",
         2090: "Auto ülevaade (Röntgen)",
+        2095: "Live kokpit (kõik vaated)",
+        2096: "Live kiirus: 1.0s (Tavaline)",
+        2097: "Live kiirus: 0.5s (2 Hz Kiire)",
+        2098: "Live kiirus: 0.25s (4 Hz Turbo)",
+        2099: "Live kiirus: 2.0s (Öko)",
         1200: "Kütusekulu",
         1203: "Nulli praegune ajalugu",
         1204: "10 km intervall (väljas = 1 km)",
@@ -64,6 +169,10 @@ def build_resources(out_dir):
         1801: "Skänni kõik moodulid (Read-Only)",
         1850: "Mooduli veakoodid",
         1900: "Auto ülevaade",
+        1950: "Sõidustatistika",
+        1963: "Järgmine vaade",
+        1966: "Eelmine vaade",
+        1970: "Välju täisekraanist",
     }
     languages = ["de", "en-UK", "en-US", "es-US", "es-ES", "fr-FR", "fr-CA", "it", "pt", "ru"]
     with zipfile.ZipFile(out / "NbtDriveStats_ALL_Texts.zip", "w", zipfile.ZIP_DEFLATED) as zf:
@@ -71,8 +180,10 @@ def build_resources(out_dir):
             body = "100000=" + lang + "\n" + "".join(f"{k}={v}\n" for k, v in sorted(texts.items()))
             zf.writestr(lang + ".txt", body)
 
-    with zipfile.ZipFile(out / "NbtDriveStats_ALL_Images.zip", "w"):
-        pass
+    icons = _make_toolbar_icons()
+    with zipfile.ZipFile(out / "NbtDriveStats_ALL_Images.zip", "w", zipfile.ZIP_DEFLATED) as zf:
+        for img_id, png_bytes in icons.items():
+            zf.writestr(f"{img_id}.png", png_bytes)
     print(f"DriveStats RHMI resources written to {out}")
 
 

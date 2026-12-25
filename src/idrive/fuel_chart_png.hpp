@@ -16,8 +16,11 @@
 
 namespace ds_chart {
 
-static const int kMaxW = 560;
-static const int kMaxH = 260;
+static const int kMaxW = 960;
+static const int kMaxH = 385;
+static uint8_t g_lastCardRgb[560 * 260 * 3];
+static int g_lastCardW = 560;
+static int g_lastCardH = 260;
 
 /* Compact 3x5 uppercase + digit bitmap font */
 static uint8_t glyphRow(char c, int row) {
@@ -140,6 +143,11 @@ static size_t writeChunk(uint8_t* out, const char type[4], const uint8_t* data, 
 }
 
 static unsigned encodeRgbPng(const uint8_t* rgb, int W, int H, uint8_t* outPng) {
+    if (W <= 560 && H <= 260) {
+        memcpy(g_lastCardRgb, rgb, (size_t)(W * H * 3));
+        g_lastCardW = W;
+        g_lastCardH = H;
+    }
     static const uint8_t kSig[8] = {137, 80, 78, 71, 13, 10, 26, 10};
     size_t pos = 0;
     memcpy(outPng + pos, kSig, 8); pos += 8;
@@ -1013,6 +1021,183 @@ static unsigned renderCarXrayPng(const CarXrayData& x, uint8_t* outPng, bool et 
     ds_font::drawSmoothCentered(rgb, W, H, gx, 238, buf, 12, 190, 205, 225);
 
     return encodeRgbPng(rgb, W, H, outPng);
+}
+
+struct FullscreenMeta {
+    int fsPage;        /* 0=X-Ray, 1=Sport, 2=Fuel, 3=Engine, 4=Perf, 5=Inj, 6=Batt */
+    int pollMs;
+    double speedKmh;
+    double boostBar;
+    double railBar;
+    double oilC;
+    double coolantC;
+    double egsOilC;
+    double sootG;
+    double dpfTempC;
+    int regenActive;
+    double socPct;
+    double battV;
+    double liveL100;
+    double rangeKm;
+    double maxG;
+    int udsOk;
+    int battOk;
+    char egsGear[8];
+};
+
+static void blitBilinear(uint8_t* dst, int dstW, int dstH, int dx, int dy, int dw, int dh,
+                         const uint8_t* src, int srcW, int srcH) {
+    for (int y = 0; y < dh; ++y) {
+        int ty = dy + y;
+        if (ty < 0 || ty >= dstH) continue;
+        float fy = ((float)y + 0.5f) * (float)srcH / (float)dh - 0.5f;
+        int y0 = (int)fy; if (y0 < 0) y0 = 0;
+        int y1 = y0 + 1; if (y1 >= srcH) y1 = srcH - 1;
+        float wy = fy - (float)y0; if (wy < 0.0f) wy = 0.0f; if (wy > 1.0f) wy = 1.0f;
+        for (int x = 0; x < dw; ++x) {
+            int tx = dx + x;
+            if (tx < 0 || tx >= dstW) continue;
+            float fx = ((float)x + 0.5f) * (float)srcW / (float)dw - 0.5f;
+            int x0 = (int)fx; if (x0 < 0) x0 = 0;
+            int x1 = x0 + 1; if (x1 >= srcW) x1 = srcW - 1;
+            float wx = fx - (float)x0; if (wx < 0.0f) wx = 0.0f; if (wx > 1.0f) wx = 1.0f;
+            const uint8_t* p00 = src + (y0 * srcW + x0) * 3;
+            const uint8_t* p10 = src + (y0 * srcW + x1) * 3;
+            const uint8_t* p01 = src + (y1 * srcW + x0) * 3;
+            const uint8_t* p11 = src + (y1 * srcW + x1) * 3;
+            uint8_t* out = dst + (ty * dstW + tx) * 3;
+            for (int c = 0; c < 3; ++c) {
+                float top = p00[c] * (1.0f - wx) + p10[c] * wx;
+                float bot = p01[c] * (1.0f - wx) + p11[c] * wx;
+                int v = (int)(top * (1.0f - wy) + bot * wy + 0.5f);
+                out[c] = (uint8_t)(v < 0 ? 0 : (v > 255 ? 255 : v));
+            }
+        }
+    }
+}
+
+/* Fast 8-bit indexed PNG encoder (6x6x6 web/RGB cube + 40 grey/accent entries = 256 colors).
+ * Produces ~212 KB for 620x340 (well under BMW RHMI 512 KB image cap, 3x faster at 4 Hz!). */
+static unsigned encodeIndexedPng(const uint8_t* rgb, int W, int H, uint8_t* outPng) {
+    static const uint8_t kSig[8] = {137, 80, 78, 71, 13, 10, 26, 10};
+    size_t pos = 0;
+    memcpy(outPng + pos, kSig, 8); pos += 8;
+
+    uint8_t ihdr[13];
+    putBE32(ihdr + 0, (uint32_t)W);
+    putBE32(ihdr + 4, (uint32_t)H);
+    ihdr[8] = 8; ihdr[9] = 3; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;
+    pos += writeChunk(outPng + pos, "IHDR", ihdr, 13);
+
+    /* Build 256-entry PLTE: 0..215 = 6x6x6 RGB cube, 216..255 = 40 smooth dark-to-light greys */
+    uint8_t plte[256 * 3];
+    int pi = 0;
+    for (int r = 0; r < 6; ++r)
+        for (int g = 0; g < 6; ++g)
+            for (int b = 0; b < 6; ++b) {
+                plte[pi * 3 + 0] = (uint8_t)(r * 51);
+                plte[pi * 3 + 1] = (uint8_t)(g * 51);
+                plte[pi * 3 + 2] = (uint8_t)(b * 51);
+                ++pi;
+            }
+    for (int k = 0; k < 40; ++k) {
+        uint8_t v = (uint8_t)((k * 255) / 39);
+        plte[pi * 3 + 0] = v; plte[pi * 3 + 1] = v; plte[pi * 3 + 2] = v;
+        ++pi;
+    }
+    pos += writeChunk(outPng + pos, "PLTE", plte, 256 * 3);
+
+    static uint8_t zbuf[kMaxH * (1 + kMaxW) + 4096];
+    size_t zpos = 0;
+    zbuf[zpos++] = 0x78;
+    zbuf[zpos++] = 0x01;
+    uint32_t s1 = 1, s2 = 0;
+    const size_t rowBytes = (size_t)(1 + W);
+    for (int y = 0; y < H; ++y) {
+        uint8_t isLast = (y == H - 1) ? 1 : 0;
+        uint16_t blen = (uint16_t)rowBytes;
+        uint16_t nlen = (uint16_t)(~blen);
+        zbuf[zpos++] = isLast;
+        zbuf[zpos++] = (uint8_t)(blen & 0xFF);
+        zbuf[zpos++] = (uint8_t)(blen >> 8);
+        zbuf[zpos++] = (uint8_t)(nlen & 0xFF);
+        zbuf[zpos++] = (uint8_t)(nlen >> 8);
+        zbuf[zpos++] = 0;
+        s2 = (s2 + s1) % 65521u;
+        const uint8_t* row = rgb + y * W * 3;
+        for (int x = 0; x < W; ++x) {
+            int r = row[x * 3 + 0], g = row[x * 3 + 1], b = row[x * 3 + 2];
+            uint8_t idx;
+            int drg = r - g; if (drg < 0) drg = -drg;
+            int dgb = g - b; if (dgb < 0) dgb = -dgb;
+            if (drg <= 10 && dgb <= 10) {
+                int lum = (r + g + b) / 3;
+                idx = (uint8_t)(216 + (lum * 39 + 127) / 255);
+            } else {
+                int rq = (r * 5 + 127) / 255;
+                int gq = (g * 5 + 127) / 255;
+                int bq = (b * 5 + 127) / 255;
+                idx = (uint8_t)(rq * 36 + gq * 6 + bq);
+            }
+            zbuf[zpos++] = idx;
+            s1 += idx; if (s1 >= 65521u) s1 -= 65521u;
+            s2 += s1;  if (s2 >= 65521u) s2 -= 65521u;
+        }
+    }
+    putBE32(zbuf + zpos, (s2 << 16) | s1);
+    zpos += 4;
+    pos += writeChunk(outPng + pos, "IDAT", zbuf, (uint32_t)zpos);
+    pos += writeChunk(outPng + pos, "IEND", NULL, 0);
+    return (unsigned)pos;
+}
+
+/* Full 960x385 BMW M-Sport Full-Width Cockpit for toolbarHmiState (~370 KB indexed PNG — no right sidebar!).
+ * Assumes the active 560x260 (or 560x220) card was just rendered into g_lastCardRgb. */
+static unsigned renderFullscreenCockpitPng(const FullscreenMeta& m, uint8_t* outPng, bool et) {
+    const int W = 960, H = 385;
+    static uint8_t rgb[W * H * 3];
+    drawDarkBg(rgb, W, H);
+
+    /* Top BMW M-Sport 3-color stripe (y=0..3) */
+    fillRect(rgb, W, H, 0, 0, 320, 3, 28, 162, 232);
+    fillRect(rgb, W, H, 320, 0, 320, 3, 24, 62, 168);
+    fillRect(rgb, W, H, 640, 0, 320, 3, 224, 34, 46);
+
+    /* Slim top tab bar (7 pages, y=6..30) */
+    static const char* kTabsEn[7] = {"X-RAY", "SPORT", "FUEL", "ENGINE", "PERF", "INJ", "BATT"};
+    static const char* kTabsEt[7] = {"RONTG", "SPORT", "KUTUS", "MOOTOR", "0-100", "PIHUST", "AKU"};
+    int tx = 8;
+    for (int i = 0; i < 7; ++i) {
+        const char* lbl = et ? kTabsEt[i] : kTabsEn[i];
+        int tw = 86;
+        bool act = (i == m.fsPage);
+        if (act) {
+            drawBox(rgb, W, H, tx, 6, tw, 24, 175, 62, 12, 255, 138, 44);
+            ds_font::drawSmoothCentered(rgb, W, H, tx + tw / 2, 11, lbl, 12, 255, 255, 255);
+        } else {
+            drawBox(rgb, W, H, tx, 6, tw, 24, 20, 25, 34, 52, 64, 82);
+            ds_font::drawSmoothCentered(rgb, W, H, tx + tw / 2, 11, lbl, 12, 155, 170, 190);
+        }
+        tx += tw + 6;
+    }
+
+    /* Top-right Live Speed + Gear + Poll Rate pill */
+    char buf[96];
+    snprintf(buf, sizeof(buf), "%.0f km/h %s", m.speedKmh, m.egsGear[0] ? m.egsGear : "D");
+    drawBox(rgb, W, H, 658, 6, 170, 24, 18, 24, 34, 60, 82, 112);
+    ds_font::drawSmoothCentered(rgb, W, H, 743, 11, buf, 14, 240, 246, 255);
+
+    bool turboOn = (m.pollMs <= 500);
+    snprintf(buf, sizeof(buf), m.pollMs <= 250 ? "4Hz LIVE" : (m.pollMs <= 500 ? "2Hz LIVE" : (m.pollMs >= 2000 ? "ECO 2s" : "1Hz LIVE")));
+    drawBox(rgb, W, H, 834, 6, 118, 24, turboOn ? 18 : 20, turboOn ? 78 : 28, turboOn ? 46 : 38,
+            turboOn ? 74 : 64, turboOn ? 225 : 80, turboOn ? 130 : 102);
+    ds_font::drawSmoothCentered(rgb, W, H, 893, 11, buf, 12, turboOn ? 135 : 185, turboOn ? 255 : 200, turboOn ? 175 : 220);
+
+    /* Full-Width Main Stage (944 x 342) — fills the ENTIRE screen without any side panels! */
+    drawBox(rgb, W, H, 6, 35, 948, 346, 10, 13, 19, 54, 68, 88);
+    blitBilinear(rgb, W, H, 8, 37, 944, 342, g_lastCardRgb, g_lastCardW, g_lastCardH);
+
+    return encodeIndexedPng(rgb, W, H, outPng);
 }
 
 } // namespace ds_chart

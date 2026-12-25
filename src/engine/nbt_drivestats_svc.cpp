@@ -32,14 +32,15 @@ static const char* kPerfFile = "/var/opt/hmi/data/rw/NbtDriveStatsRT/perf_best.d
 static const int kMaxBars = 15;
 static volatile sig_atomic_t g_stop = 0;
 static MostUds g_mostUds;
+static int g_fastPollMs = 1000;
 
 static int udsReadObdPid(int s, uint8_t ecu, uint8_t pid, unsigned char* out, size_t outMax, int ms) {
-    if (s < 0) { usleep(60000); return g_mostUds.readObdPid(ecu, pid, out, outMax, ms); }
+    if (s < 0) { usleep(g_fastPollMs <= 500 ? 15000 : 60000); return g_mostUds.readObdPid(ecu, pid, out, outMax, ms); }
     return hsfz_read_obd_pid(s, ecu, pid, out, outMax, ms);
 }
 
 static int udsReadDid(int s, uint8_t ecu, uint16_t did, unsigned char* out, size_t outMax, int ms) {
-    if (s < 0) { usleep(60000); return g_mostUds.readDid(ecu, did, out, outMax, ms); }
+    if (s < 0) { usleep(g_fastPollMs <= 500 ? 15000 : 60000); return g_mostUds.readDid(ecu, did, out, outMax, ms); }
     return hsfz_read_did(s, ecu, did, out, outMax, ms);
 }
 
@@ -254,7 +255,13 @@ static void runDidProbe(UdsData& u) {
     struct ProbeItem { uint8_t ecu; uint16_t did; };
     static const ProbeItem kDids[] = {
         /* DDE 0x12: Bosch DDE7/DDE8 known F-series ranges (DPF, injectors, IBS, rail, boost) */
+        {0x12, 0x4021}, {0x12, 0x4022}, {0x12, 0x4023}, {0x12, 0x402A}, {0x12, 0x402B}, {0x12, 0x402C},
+        {0x12, 0x4501}, {0x12, 0x4511}, {0x12, 0x4512}, {0x12, 0x4513}, {0x12, 0x4514}, {0x12, 0x4515}, {0x12, 0x4516},
+        {0x12, 0x4601}, {0x12, 0x4602}, {0x12, 0x4603}, {0x12, 0x4604}, {0x12, 0x4605}, {0x12, 0x4606},
         {0x12, 0x4201}, {0x12, 0x4202}, {0x12, 0x4203}, {0x12, 0x4204}, {0x12, 0x4205}, {0x12, 0x4206},
+        /* JBBF (0x00) & FEM/BDC (0x40): Battery IBS SoC%, Current, Temp */
+        {0x00, 0x4020}, {0x00, 0x4021}, {0x00, 0x4022}, {0x00, 0x4023}, {0x00, 0x4024}, {0x00, 0xD100}, {0x00, 0xD101},
+        {0x40, 0x4020}, {0x40, 0x4021}, {0x40, 0x4022}, {0x40, 0x4023}, {0x40, 0xD100}, {0x40, 0xD101},
         {0x12, 0x4207}, {0x12, 0x4208}, {0x12, 0x4209}, {0x12, 0x420A}, {0x12, 0x420B}, {0x12, 0x420C},
         {0x12, 0x4301}, {0x12, 0x4302}, {0x12, 0x4303}, {0x12, 0x4304}, {0x12, 0x4305}, {0x12, 0x4306},
         {0x12, 0x4403}, {0x12, 0x4404}, {0x12, 0x4405}, {0x12, 0x4406},
@@ -324,15 +331,18 @@ static void pollUds(UdsData& u, bool includeSlow) {
     bool any = false;
     static int baroKpa = 100;
 
-    /* === FAST 1s LIVE TIER (~180 ms over MOST): Boost, Rail, Battery V, ZF 8HP Gear & Lockup === */
-    n = udsReadObdPid(s, HSFZ_ECU_DDE, 0x0B, b, sizeof(b), 350);
+    /* === FAST LIVE TIER: Boost, Rail, ZF 8HP Gear (+ BattV & Lockup when >= 1s or slow cycle) === */
+    const bool turboFast = (g_fastPollMs <= 500) && !includeSlow;
+    n = udsReadObdPid(s, HSFZ_ECU_DDE, 0x0B, b, sizeof(b), turboFast ? 180 : 350);
     if (n >= 1) { u.boostBar = ((double)b[0] - (double)baroKpa) * 0.01; any = true; }
-    n = udsReadObdPid(s, HSFZ_ECU_DDE, 0x23, b, sizeof(b), 350);
+    n = udsReadObdPid(s, HSFZ_ECU_DDE, 0x23, b, sizeof(b), turboFast ? 180 : 350);
     if (n >= 2) { u.railBar = (((unsigned)b[0] << 8) | b[1]) * 0.1; any = true; }
-    n = udsReadObdPid(s, HSFZ_ECU_DDE, 0x42, b, sizeof(b), 350);
-    if (n >= 2) { u.battV = (((unsigned)b[0] << 8) | b[1]) * 0.001; any = true; }
+    if (!turboFast) {
+        n = udsReadObdPid(s, HSFZ_ECU_DDE, 0x42, b, sizeof(b), 350);
+        if (n >= 2) { u.battV = (((unsigned)b[0] << 8) | b[1]) * 0.001; any = true; }
+    }
 
-    n = udsReadDid(s, HSFZ_ECU_EGS, 0x4004, b, sizeof(b) - 1, 350);
+    n = udsReadDid(s, HSFZ_ECU_EGS, 0x4004, b, sizeof(b) - 1, turboFast ? 180 : 350);
     if (n >= 1) {
         b[n] = 0;
         const char* gs = (const char*)b;
@@ -857,7 +867,7 @@ static void writeState(const FuelRing& r1, const FuelRing& r10, const CdsData& c
     for (int i = 0; i < uds.dtcCount && i < 6; ++i) {
         fprintf(f, ",%s:%06X:%02X", uds.dtcEcu[i], uds.dtcCode[i] & 0xFFFFFFu, (unsigned)uds.dtcStatus[i]);
     }
-    fprintf(f, "\n");
+    fprintf(f, "\npoll_ms=%d\n", g_fastPollMs);
     if (uds.probeSummary[0]) {
         fprintf(f, "probe=%s\n", uds.probeSummary);
     }
@@ -896,7 +906,8 @@ int main() {
     double liveL100 = -1.0;
 
     while (!g_stop) {
-        usleep(500000); /* 2 Hz */
+        int sleepUs = (g_fastPollMs <= 250) ? 200000 : ((g_fastPollMs <= 500) ? 250000 : 500000);
+        usleep(sleepUs);
         long long now = nowMs();
         double dtSec = (double)(now - lastTick) / 1000.0;
         if (dtSec < 0.05 || dtSec > 10.0) dtSec = 0.5;
@@ -930,6 +941,13 @@ int main() {
                 nextUds = now;
                 nextUdsSlow = now;
             }
+            else if (strncmp(cmd, "rate", 4) == 0) {
+                int req = atoi(cmd + 4);
+                if (req < 250) req = 250;
+                if (req > 2000) req = 2000;
+                g_fastPollMs = req;
+                nextUds = now;
+            }
         }
 
         if (readCds(cds)) {
@@ -957,7 +975,7 @@ int main() {
         if (now >= nextUds) {
             bool doSlow = (now >= nextUdsSlow) || !uds.connected;
             pollUds(uds, doSlow);
-            nextUds = now + (uds.connected ? 1000LL : 10000LL);
+            nextUds = now + (uds.connected ? (long long)g_fastPollMs : 10000LL);
             if (doSlow) nextUdsSlow = now + 10000LL;
         }
 

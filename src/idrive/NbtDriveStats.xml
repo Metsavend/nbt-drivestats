@@ -4,14 +4,15 @@
     <entryButton id="1" action="2" model="3"/>
     <actions>
       <hmiAction id="2" target="10"/>
-      <hmiAction id="11" target="20"/>
-      <hmiAction id="12" target="30"/>
-      <hmiAction id="13" target="40"/>
-      <hmiAction id="14" target="50"/>
-      <hmiAction id="15" target="60"/>
-      <hmiAction id="16" target="70"/>
+      <hmiAction id="951" target="95"/>
+      <combinedAction id="11"><actions><raAction id="1102"/><hmiAction id="1103" target="95"/></actions></combinedAction>
+      <combinedAction id="12"><actions><raAction id="1104"/><hmiAction id="1105" target="95"/></actions></combinedAction>
+      <combinedAction id="13"><actions><raAction id="1106"/><hmiAction id="1107" target="95"/></actions></combinedAction>
+      <combinedAction id="14"><actions><raAction id="1108"/><hmiAction id="1109" target="95"/></actions></combinedAction>
+      <combinedAction id="15"><actions><raAction id="1110"/><hmiAction id="1111" target="95"/></actions></combinedAction>
+      <combinedAction id="16"><actions><raAction id="1112"/><hmiAction id="1113" target="95"/></actions></combinedAction>
       <hmiAction id="17" target="80"/>
-      <hmiAction id="18" target="90"/>
+      <combinedAction id="18"><actions><raAction id="1100"/><hmiAction id="1101" target="95"/></actions></combinedAction>
       <raAction id="19"/>
       <raAction id="21"/>
       <raAction id="22"/>
@@ -20,6 +21,9 @@
       <raAction id="81"/>
       <combinedAction id="82"><actions><raAction id="83"/><hmiAction id="84" target="85"/></actions></combinedAction>
       <raAction id="86"/>
+      <raAction id="122"/>
+      <raAction id="962"/>
+      <raAction id="965"/>
     </actions>
     <models>
       <textIdModel id="3" textId="3" preinst="false"/>
@@ -63,6 +67,16 @@
       <raListModel id="854"/>
 
       <textIdModel id="900" textId="900" preinst="false"/>
+      <textIdModel id="950" textId="950" preinst="false"/>
+      <textIdModel id="1095" textId="1095" preinst="false"/>
+      <textIdModel id="1096" textId="1096" preinst="false"/>
+      <textIdModel id="963" textId="963" preinst="false"/>
+      <textIdModel id="966" textId="966" preinst="false"/>
+      <imageIdModel id="971" imageId="1" preinst="false"/>
+      <imageIdModel id="972" imageId="2" preinst="false"/>
+      <imageIdModel id="973" imageId="3" preinst="false"/>
+      <imageIdModel id="974" imageId="4" preinst="false"/>
+      <imageIdModel id="978" imageId="5" preinst="false"/>
     </models>
     <hmiStates>
       <!-- Main Hub (page 10) -->
@@ -77,6 +91,7 @@
           <button id="115" action="15" model="106" text="Injectors (N47 / N57)"/>
           <button id="116" action="16" model="107" text="Battery &amp; IBS"/>
           <button id="117" action="17" model="108" text="Fault Codes (DTC Reader)"/>
+          <button id="121" action="122" model="1096" text="Live Rate: 1.0s (Normal)"/>
           <checkbox id="118" action="19" model="109" text="Eesti keel (Estonian)"/>
         </components>
       </hmiState>
@@ -173,8 +188,12 @@
         </components>
       </hmiState>
 
-      <!-- Fault Codes / DTC Reader (page 80): Scrollable ECU module list -->
+      <!-- Fault Codes / DTC Reader (page 80): Widescreen scrollable ECU module list -->
       <hmiState id="80" parentId="10" textModel="800" text="Fault Codes">
+        <properties>
+          <property id="24" value="3"/>
+          <property id="36" value="true"/>
+        </properties>
         <components>
           <label id="810" model="802" text=""><properties><property id="1" value="true"/><property id="2" value="false"/></properties></label>
           <button id="816" action="81" model="801" text="Scan All Modules (Read-Only)"/>
@@ -182,8 +201,12 @@
         </components>
       </hmiState>
 
-      <!-- Module Faults (page 85): Scrollable fault codes for selected ECU -->
+      <!-- Module Faults (page 85): Widescreen scrollable fault codes for selected ECU -->
       <hmiState id="85" parentId="80" textModel="850" text="Module Faults">
+        <properties>
+          <property id="24" value="3"/>
+          <property id="36" value="true"/>
+        </properties>
         <components>
           <label id="851" model="852" text=""><properties><property id="1" value="true"/><property id="2" value="false"/></properties></label>
           <list id="853" model="854" action="86"/>
@@ -204,6 +227,35 @@
           <button id="916" action="31" model="307" text="Refresh UDS Now"/>
         </components>
       </hmiState>
+      <!-- Widescreen Cockpit (page 95): BMW ID4 toolbarHmiState with HMISTATE_TABLETYPE=3 (wide/fullscreen) -->
+      <toolbarHmiState id="95" textModel="950" text="Drive Stats Widescreen">
+        <properties>
+          <property id="24" value="3"/>
+          <property id="36" value="true"/>
+        </properties>
+        <toolbarComponents>
+          <button id="961" action="962" imageModel="971" tooltipModel="963"><properties><property id="1" value="true"/><property id="22" value="true"/></properties><tooltipText>Next View</tooltipText></button>
+          <button id="964" action="965" imageModel="972" tooltipModel="966"><properties><property id="1" value="true"/><property id="22" value="true"/></properties><tooltipText>Previous View</tooltipText></button>
+          <button id="967" action="31" imageModel="973" tooltipModel="307"><properties><property id="1" value="true"/><property id="22" value="true"/></properties><tooltipText>Refresh UDS</tooltipText></button>
+          <button id="968" action="122" imageModel="974" tooltipModel="1096"><properties><property id="1" value="true"/><property id="22" value="true"/></properties><tooltipText>Live Rate</tooltipText></button>
+          <button id="979" action="21" imageModel="978" tooltipModel="204"><properties><property id="1" value="true"/><property id="22" value="true"/></properties><tooltipText>1 km / 10 km</tooltipText></button>
+        </toolbarComponents>
+        <components>
+          <image id="955" model="210">
+            <properties>
+              <property id="1" value="true"/>
+              <property id="2" value="false"/>
+              <property id="9" value="960"/>
+              <property id="10" value="385"/>
+            </properties>
+          </image>
+        </components>
+        <optionComponents>
+          <checkbox id="975" action="21" model="201" textModel="204" text="10 km interval (off = 1 km)"/>
+          <button id="976" action="22" model="203" text="Reset Current History"/>
+          <button id="977" action="41" model="401" text="Reset Best Times"/>
+        </optionComponents>
+      </toolbarHmiState>
     </hmiStates>
   </pluginApp>
 </pluginApps>
