@@ -270,7 +270,11 @@ static void runDidProbe(UdsData& u) {
         /* JBBF 0x00 / ZGW 0x10 / CAS 0x40 (Battery IBS SoC / Current) */
         {0x00, 0x4002}, {0x00, 0x4003}, {0x00, 0x4004}, {0x00, 0x4005}, {0x00, 0xD002}, {0x00, 0xD003},
         {0x10, 0x4000}, {0x10, 0x4001}, {0x10, 0xD000}, {0x10, 0xD001},
-        {0x40, 0x4001}, {0x40, 0x4002}, {0x40, 0xD001}, {0x40, 0xD002}
+        {0x40, 0x4001}, {0x40, 0x4002}, {0x40, 0xD001}, {0x40, 0xD002},
+        /* VTG 0x19 (xDrive ATC35L/ATC45L live clutch engagement / torque / wear) */
+        {0x19, 0x2000}, {0x19, 0x2001}, {0x19, 0x2002}, {0x19, 0x2003}, {0x19, 0x2004},
+        {0x19, 0x4000}, {0x19, 0x4001}, {0x19, 0x4002}, {0x19, 0x4003},
+        {0x19, 0xD000}, {0x19, 0xD001}, {0x19, 0xD002}, {0x19, 0xD003}
     };
     for (size_t i = 0; i < sizeof(kDids) / sizeof(kDids[0]); ++i) {
         int n = udsReadDid(s, kDids[i].ecu, kDids[i].did, b, sizeof(b), 200);
@@ -295,7 +299,7 @@ static void runDidProbe(UdsData& u) {
     fflush(stdout);
 }
 
-static void pollUds(UdsData& u) {
+static void pollUds(UdsData& u, bool includeSlow) {
     char err[64];
     bool useMost = g_mostUds.ready();
     int s = -1;
@@ -318,63 +322,17 @@ static void pollUds(UdsData& u) {
     unsigned char b[32];
     int n;
     bool any = false;
+    static int baroKpa = 100;
 
-    /* Standard read-only OBD-II Mode 0x01 on DDE/DME 0x12 (works over MOST 06/F0/050 with NO OBD adapter!) */
-    int baroKpa = 100;
-    n = udsReadObdPid(s, HSFZ_ECU_DDE, 0x33, b, sizeof(b), 600);
-    if (n >= 1 && b[0] >= 70 && b[0] <= 115) { baroKpa = (int)b[0]; any = true; }
-    n = udsReadObdPid(s, HSFZ_ECU_DDE, 0x0B, b, sizeof(b), 600);
+    /* === FAST 1s LIVE TIER (~180 ms over MOST): Boost, Rail, Battery V, ZF 8HP Gear & Lockup === */
+    n = udsReadObdPid(s, HSFZ_ECU_DDE, 0x0B, b, sizeof(b), 350);
     if (n >= 1) { u.boostBar = ((double)b[0] - (double)baroKpa) * 0.01; any = true; }
-    n = udsReadObdPid(s, HSFZ_ECU_DDE, 0x23, b, sizeof(b), 600);
+    n = udsReadObdPid(s, HSFZ_ECU_DDE, 0x23, b, sizeof(b), 350);
     if (n >= 2) { u.railBar = (((unsigned)b[0] << 8) | b[1]) * 0.1; any = true; }
-    n = udsReadObdPid(s, HSFZ_ECU_DDE, 0x42, b, sizeof(b), 600);
-    if (n >= 2) { u.battV = (((unsigned)b[0] << 8) | b[1]) * 0.001; any = true; }
-    n = udsReadObdPid(s, HSFZ_ECU_DDE, 0x3C, b, sizeof(b), 600);
-    if (n >= 2) { u.dpfTempC = (((unsigned)b[0] << 8) | b[1]) * 0.1 - 40.0; any = true; }
-    n = udsReadObdPid(s, HSFZ_ECU_DDE, 0x0F, b, sizeof(b), 600);
-    if (n >= 1) { u.iatC = (double)b[0] - 40.0; any = true; }
-    n = udsReadObdPid(s, HSFZ_ECU_DDE, 0x46, b, sizeof(b), 600);
-    if (n >= 1) { u.ambC = (double)b[0] - 40.0; any = true; }
-
-    /* DDE 0x12: DPF soot mass (try 0x4530 then 0x5821) */
-    n = udsReadDid(s, HSFZ_ECU_DDE, 0x4530, b, sizeof(b), 700);
-    if (n < 2) n = udsReadDid(s, HSFZ_ECU_DDE, 0x5821, b, sizeof(b), 700);
-    if (n >= 2) { u.sootG = (((unsigned)b[0] << 8) | b[1]) * 0.01; any = true; }
-
-    /* DDE 0x12: DPF ash mass */
-    n = udsReadDid(s, HSFZ_ECU_DDE, 0x4531, b, sizeof(b), 700);
-    if (n < 2) n = udsReadDid(s, HSFZ_ECU_DDE, 0x5822, b, sizeof(b), 700);
-    if (n >= 2) { u.ashG = (((unsigned)b[0] << 8) | b[1]) * 0.01; any = true; }
-
-    /* DDE 0x12: Exhaust temp before DPF */
-    n = udsReadDid(s, HSFZ_ECU_DDE, 0x4532, b, sizeof(b), 700);
-    if (n < 2) n = udsReadDid(s, HSFZ_ECU_DDE, 0x5824, b, sizeof(b), 700);
-    if (n >= 2) { u.dpfTempC = (((unsigned)b[0] << 8) | b[1]) * 0.1 - 273.15; any = true; }
-
-    /* DDE 0x12: Distance since last regen */
-    n = udsReadDid(s, HSFZ_ECU_DDE, 0x4534, b, sizeof(b), 700);
-    if (n < 2) n = udsReadDid(s, HSFZ_ECU_DDE, 0x5826, b, sizeof(b), 700);
-    if (n >= 2) { u.lastRegenKm = (double)(((unsigned)b[0] << 8) | b[1]); any = true; }
-
-    /* DDE 0x12: Regen active status */
-    n = udsReadDid(s, HSFZ_ECU_DDE, 0x4535, b, sizeof(b), 700);
-    if (n < 1) n = udsReadDid(s, HSFZ_ECU_DDE, 0x5825, b, sizeof(b), 700);
-    if (n >= 1) { u.regenActive = (b[0] != 0) ? 1 : 0; any = true; }
-
-    /* DDE 0x12: Boost / Rail / Battery */
-    n = udsReadDid(s, HSFZ_ECU_DDE, 0x5803, b, sizeof(b), 700);
-    if (n >= 2) { u.boostBar = (((unsigned)b[0] << 8) | b[1]) * 0.001; any = true; }
-    n = udsReadDid(s, HSFZ_ECU_DDE, 0x5805, b, sizeof(b), 700);
-    if (n >= 2) { u.railBar = (((unsigned)b[0] << 8) | b[1]) * 0.1; any = true; }
-    n = udsReadDid(s, HSFZ_ECU_DDE, 0x580D, b, sizeof(b), 700);
+    n = udsReadObdPid(s, HSFZ_ECU_DDE, 0x42, b, sizeof(b), 350);
     if (n >= 2) { u.battV = (((unsigned)b[0] << 8) | b[1]) * 0.001; any = true; }
 
-    /* EGS 0x18: ZF 8HP Gearbox oil temp + live gear (0x4004) + torque converter lockup (0x4003) */
-    n = udsReadDid(s, HSFZ_ECU_EGS, 0x5903, b, sizeof(b), 700);
-    if (n < 1) n = udsReadDid(s, HSFZ_ECU_EGS, 0x5904, b, sizeof(b), 700);
-    if (n >= 1) { u.egsOilC = (double)b[0] - 40.0; any = true; }
-
-    n = udsReadDid(s, HSFZ_ECU_EGS, 0x4004, b, sizeof(b) - 1, 600);
+    n = udsReadDid(s, HSFZ_ECU_EGS, 0x4004, b, sizeof(b) - 1, 350);
     if (n >= 1) {
         b[n] = 0;
         const char* gs = (const char*)b;
@@ -386,7 +344,7 @@ static void pollUds(UdsData& u) {
         any = true;
     }
 
-    n = udsReadDid(s, HSFZ_ECU_EGS, 0x4003, b, sizeof(b) - 1, 600);
+    n = udsReadDid(s, HSFZ_ECU_EGS, 0x4003, b, sizeof(b) - 1, 350);
     if (n >= 2) {
         b[n] = 0;
         const char* lk = (const char*)b;
@@ -400,6 +358,60 @@ static void pollUds(UdsData& u) {
             snprintf(u.egsLockup, sizeof(u.egsLockup), "%.6s", lk);
         any = true;
     }
+
+    if (!includeSlow) {
+        if (s >= 0) close(s);
+        if (any) u.connected = true;
+        return;
+    }
+
+    /* === SLOW 10s DIAGNOSTICS TIER: Baro, DPF, Temps, EGS Oil, Injectors, IBS === */
+    n = udsReadObdPid(s, HSFZ_ECU_DDE, 0x33, b, sizeof(b), 500);
+    if (n >= 1 && b[0] >= 70 && b[0] <= 115) { baroKpa = (int)b[0]; any = true; }
+    n = udsReadObdPid(s, HSFZ_ECU_DDE, 0x3C, b, sizeof(b), 500);
+    if (n >= 2) { u.dpfTempC = (((unsigned)b[0] << 8) | b[1]) * 0.1 - 40.0; any = true; }
+    n = udsReadObdPid(s, HSFZ_ECU_DDE, 0x0F, b, sizeof(b), 500);
+    if (n >= 1) { u.iatC = (double)b[0] - 40.0; any = true; }
+    n = udsReadObdPid(s, HSFZ_ECU_DDE, 0x46, b, sizeof(b), 500);
+    if (n >= 1) { u.ambC = (double)b[0] - 40.0; any = true; }
+
+    /* DDE 0x12: DPF soot mass (try 0x4530 then 0x5821) */
+    n = udsReadDid(s, HSFZ_ECU_DDE, 0x4530, b, sizeof(b), 600);
+    if (n < 2) n = udsReadDid(s, HSFZ_ECU_DDE, 0x5821, b, sizeof(b), 600);
+    if (n >= 2) { u.sootG = (((unsigned)b[0] << 8) | b[1]) * 0.01; any = true; }
+
+    /* DDE 0x12: DPF ash mass */
+    n = udsReadDid(s, HSFZ_ECU_DDE, 0x4531, b, sizeof(b), 600);
+    if (n < 2) n = udsReadDid(s, HSFZ_ECU_DDE, 0x5822, b, sizeof(b), 600);
+    if (n >= 2) { u.ashG = (((unsigned)b[0] << 8) | b[1]) * 0.01; any = true; }
+
+    /* DDE 0x12: Exhaust temp before DPF */
+    n = udsReadDid(s, HSFZ_ECU_DDE, 0x4532, b, sizeof(b), 600);
+    if (n < 2) n = udsReadDid(s, HSFZ_ECU_DDE, 0x5824, b, sizeof(b), 600);
+    if (n >= 2) { u.dpfTempC = (((unsigned)b[0] << 8) | b[1]) * 0.1 - 273.15; any = true; }
+
+    /* DDE 0x12: Distance since last regen */
+    n = udsReadDid(s, HSFZ_ECU_DDE, 0x4534, b, sizeof(b), 600);
+    if (n < 2) n = udsReadDid(s, HSFZ_ECU_DDE, 0x5826, b, sizeof(b), 600);
+    if (n >= 2) { u.lastRegenKm = (double)(((unsigned)b[0] << 8) | b[1]); any = true; }
+
+    /* DDE 0x12: Regen active status */
+    n = udsReadDid(s, HSFZ_ECU_DDE, 0x4535, b, sizeof(b), 600);
+    if (n < 1) n = udsReadDid(s, HSFZ_ECU_DDE, 0x5825, b, sizeof(b), 600);
+    if (n >= 1) { u.regenActive = (b[0] != 0) ? 1 : 0; any = true; }
+
+    /* DDE 0x12: Fallback Boost / Rail / Battery DIDs */
+    n = udsReadDid(s, HSFZ_ECU_DDE, 0x5803, b, sizeof(b), 500);
+    if (n >= 2) { u.boostBar = (((unsigned)b[0] << 8) | b[1]) * 0.001; any = true; }
+    n = udsReadDid(s, HSFZ_ECU_DDE, 0x5805, b, sizeof(b), 500);
+    if (n >= 2) { u.railBar = (((unsigned)b[0] << 8) | b[1]) * 0.1; any = true; }
+    n = udsReadDid(s, HSFZ_ECU_DDE, 0x580D, b, sizeof(b), 500);
+    if (n >= 2) { u.battV = (((unsigned)b[0] << 8) | b[1]) * 0.001; any = true; }
+
+    /* EGS 0x18: ZF 8HP Gearbox oil temp */
+    n = udsReadDid(s, HSFZ_ECU_EGS, 0x5903, b, sizeof(b), 600);
+    if (n < 1) n = udsReadDid(s, HSFZ_ECU_EGS, 0x5904, b, sizeof(b), 600);
+    if (n >= 1) { u.egsOilC = (double)b[0] - 40.0; any = true; }
 
     /* DDE 0x12: Injector smooth-running corrections (4-cyl N47 or 6-cyl N57, signed 16-bit * 0.01 mg/hub) */
     int foundCyls = 0;
@@ -878,6 +890,7 @@ int main() {
 
     long long lastTick = nowMs();
     long long nextUds = lastTick + 3000LL;
+    long long nextUdsSlow = lastTick + 3000LL;
     bool havePrevCons = false;
     unsigned prevCons = 0;
     double liveL100 = -1.0;
@@ -915,6 +928,7 @@ int main() {
             else if (strncmp(cmd, "poll", 4) == 0) {
                 if (!uds.probeDone) runDidProbe(uds);
                 nextUds = now;
+                nextUdsSlow = now;
             }
         }
 
@@ -941,8 +955,10 @@ int main() {
         }
 
         if (now >= nextUds) {
-            pollUds(uds);
-            nextUds = now + (uds.connected ? 5000LL : 15000LL);
+            bool doSlow = (now >= nextUdsSlow) || !uds.connected;
+            pollUds(uds, doSlow);
+            nextUds = now + (uds.connected ? 1000LL : 10000LL);
+            if (doSlow) nextUdsSlow = now + 10000LL;
         }
 
         writeState(r1, r10, cds, uds, perf, liveL100);
