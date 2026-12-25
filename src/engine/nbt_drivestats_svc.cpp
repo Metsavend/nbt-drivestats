@@ -642,6 +642,8 @@ static void clearDtcsCmd(UdsData& u, const CdsData& cds, const char* arg) {
         }
     }
     int okCount = 0, tryCount = 0;
+    char failDetail[96] = "";
+    size_t fpos = 0;
     if (arg && strncmp(arg, "all", 3) == 0) {
         /* Clear every ECU that had faults in the last scan (read from kFaultsFile) */
         FILE* ff = fopen(kFaultsFile, "r");
@@ -669,12 +671,16 @@ static void clearDtcsCmd(UdsData& u, const CdsData& cds, const char* arg) {
             int rc = -1;
             if (addrs[i] == HSFZ_ECU_HU) {
                 int hs = hsfz_connect("127.0.0.1", HSFZ_PORT, 400, err, sizeof(err));
-                if (hs >= 0) { rc = hsfz_clear_dtcs(hs, HSFZ_ECU_HU, 800); close(hs); }
+                if (hs >= 0) { rc = hsfz_clear_dtcs(hs, HSFZ_ECU_HU, 1500); close(hs); }
             } else if (useMost || s >= 0) {
-                rc = udsClearDtcs(s, addrs[i], 900);
+                rc = udsClearDtcs(s, addrs[i], 1500);
             }
             if (rc == 0) ++okCount;
-            usleep(60000);
+            else if (fpos + 16 < sizeof(failDetail)) {
+                if (rc < -1) fpos += (size_t)snprintf(failDetail + fpos, sizeof(failDetail) - fpos, " %02X:NRC%02X", (unsigned)addrs[i], (unsigned)(-rc));
+                else fpos += (size_t)snprintf(failDetail + fpos, sizeof(failDetail) - fpos, " %02X:TO", (unsigned)addrs[i]);
+            }
+            usleep(80000);
         }
     } else if (arg && arg[0]) {
         unsigned int addr = 0;
@@ -683,19 +689,22 @@ static void clearDtcsCmd(UdsData& u, const CdsData& cds, const char* arg) {
             int rc = -1;
             if ((unsigned char)addr == HSFZ_ECU_HU) {
                 int hs = hsfz_connect("127.0.0.1", HSFZ_PORT, 400, err, sizeof(err));
-                if (hs >= 0) { rc = hsfz_clear_dtcs(hs, HSFZ_ECU_HU, 800); close(hs); }
+                if (hs >= 0) { rc = hsfz_clear_dtcs(hs, HSFZ_ECU_HU, 1500); close(hs); }
             } else if (useMost || s >= 0) {
-                rc = udsClearDtcs(s, (unsigned char)addr, 900);
+                rc = udsClearDtcs(s, (unsigned char)addr, 1500);
             }
             if (rc == 0) okCount = 1;
+            else if (rc < -1) snprintf(failDetail, sizeof(failDetail), " %02X:NRC%02X", (unsigned)addr, (unsigned)(-rc));
+            else snprintf(failDetail, sizeof(failDetail), " %02X:TO", (unsigned)addr);
         }
     }
     if (s >= 0) close(s);
-    char msg[96];
-    snprintf(msg, sizeof(msg), "Cleared %d/%d ECU(s). Re-scanning...", okCount, tryCount);
+    char msg[160];
+    snprintf(msg, sizeof(msg), "Cleared %d/%d ECU(s)%s%s", okCount, tryCount,
+             failDetail[0] ? " |" : "", failDetail);
     writeClearStatus(okCount > 0 ? "OK" : "ERR", msg);
     if (okCount > 0) {
-        usleep(300000);
+        usleep(400000);
         scanDtcs(u);
     }
 }

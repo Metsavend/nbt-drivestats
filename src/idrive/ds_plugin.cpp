@@ -117,7 +117,7 @@ struct UiFaultScan {
     int state;   /* 0=idle, 1=done, 2=scanning */
     int done, total, found, faulty, totalDtcs;
     int ecuCount;
-    UiEcuFaults ecus[32];
+    UiEcuFaults ecus[64];
 };
 
 static UiFaultScan g_faultScan;
@@ -143,7 +143,7 @@ static bool loadFaultScan() {
         if (strncmp(line, "SCAN ", 5) == 0) {
             sscanf(line + 5, "%d %d %d %d %d %d",
                    &ns.state, &ns.done, &ns.total, &ns.found, &ns.faulty, &ns.totalDtcs);
-        } else if (strncmp(line, "ECU ", 4) == 0 && ns.ecuCount < 32) {
+        } else if (strncmp(line, "ECU ", 4) == 0 && ns.ecuCount < 64) {
             unsigned addr = 0;
             char tag[10] = "", name[28] = "";
             int cnt = 0;
@@ -550,14 +550,14 @@ static void refreshFaultLists(bool force) {
                                                 : "Found %d ECUs | %d with faults (%d total)",
                      g_faultScan.found, g_faultScan.faulty, g_faultScan.totalDtcs);
         } else {
-            snprintf(hdr, sizeof(hdr), "%s", g_langEt ? "Vajuta 'Skanni koik moodulid' (26 ECU-d)"
-                                                      : "Press 'Scan All Modules' (26 BMW ECUs)");
+            snprintf(hdr, sizeof(hdr), "%s", g_langEt ? "Vajuta 'Skanni koik moodulid' (57 ECU-d)"
+                                                      : "Press 'Scan All Modules' (57 BMW ECUs)");
         }
         if (force || strcmp(hdr, g_shownEcuHdr) != 0) {
             g_app->updateModel(802u, hdr);
             snprintf(g_shownEcuHdr, sizeof(g_shownEcuHdr), "%s", hdr);
         }
-        char rows[33][96];
+        char rows[66][96];
         int nRows = 0;
         if (g_faultScan.ecuCount == 0) {
             snprintf(rows[0], sizeof(rows[0]), "%s",
@@ -566,7 +566,12 @@ static void refreshFaultLists(bool force) {
                          : (g_langEt ? "Tulemusi pole veel - vajuta Skanni" : "No results yet - press Scan above"));
             nRows = 1;
         } else {
-            for (int i = 0; i < g_faultScan.ecuCount && nRows < 32; ++i) {
+            if (g_faultScan.faulty > 0) {
+                snprintf(rows[nRows++], sizeof(rows[0]), "%s",
+                         g_langEt ? "[X] Kustuta koik vead (P / 0 km/h)"
+                                  : "[X] Clear All Faults (Park / 0 km/h)");
+            }
+            for (int i = 0; i < g_faultScan.ecuCount && nRows < 65; ++i) {
                 const UiEcuFaults& e = g_faultScan.ecus[i];
                 if (e.count > 0) {
                     snprintf(rows[nRows++], sizeof(rows[0]),
@@ -781,6 +786,14 @@ static bool onSelectEcu(void*, const bmw::Parcel& p) {
     if (d && n >= 4) {
         const unsigned char* v = d + n - 4;
         int row = (int)((unsigned)v[0] << 24 | (unsigned)v[1] << 16 | (unsigned)v[2] << 8 | (unsigned)v[3]);
+        if (g_faultScan.faulty > 0) {
+            if (row == 0) {
+                sendCmd("clear_dtc all");
+                refreshFaultLists(true);
+                return true;
+            }
+            row -= 1;
+        }
         if (row >= 0 && row < g_faultScan.ecuCount) g_selectedEcu = row;
     }
     g_shownFaultListHash = 0;

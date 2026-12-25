@@ -402,10 +402,14 @@ static int hsfz_read_dtcs(int s, unsigned char ecu, unsigned char status_mask,
 
 static int hsfz_clear_dtcs(int s, unsigned char ecu, int timeout_ms)
 {
+    unsigned char ext[2] = { 0x10, 0x03 };
     unsigned char req[4] = { 0x14, 0xFF, 0xFF, 0xFF };
     unsigned char resp[32];
-    int n = hsfz_uds_request(s, ecu, req, 4, resp, sizeof(resp), timeout_ms);
+    int n;
+    (void)hsfz_uds_request(s, ecu, ext, 2, resp, sizeof(resp), 250);
+    n = hsfz_uds_request(s, ecu, req, 4, resp, sizeof(resp), timeout_ms);
     if (n >= 1 && resp[0] == 0x54) return 0;
+    if (n >= 3 && resp[0] == 0x7F && resp[1] == 0x14) return -(int)resp[2];
     return -1;
 }
 

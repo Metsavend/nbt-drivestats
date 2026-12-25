@@ -166,10 +166,14 @@ public:
     }
 
     int clearDtcs(uint8_t ecu, int timeoutMs) {
-        uint8_t req[4] = { 0x14, 0xFF, 0xFF, 0xFF };
+        /* Switch to Extended Diagnostic Session (10 03) first — required by many BMW F-series ECUs before 14 FF FF FF */
+        uint8_t extReq[2] = { 0x10, 0x03 };
         uint8_t rsp[32];
+        (void)txrx(ecu, extReq, 2, rsp, sizeof(rsp), 250);
+        uint8_t req[4] = { 0x14, 0xFF, 0xFF, 0xFF };
         int n = txrx(ecu, req, 4, rsp, sizeof(rsp), timeoutMs);
         if (n >= 1 && rsp[0] == 0x54) return 0;
+        if (n >= 3 && rsp[0] == 0x7F && rsp[1] == 0x14) return -(int)rsp[2];
         return -1;
     }
 
