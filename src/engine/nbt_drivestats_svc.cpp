@@ -442,6 +442,7 @@ struct EcuFaultRec {
     char tag[10];
     char name[28];
     bool responded;
+    unsigned int sgbd;
     int count;
     unsigned int codes[32];
     unsigned char status[32];
@@ -463,6 +464,9 @@ static void writeFaultsFile(int state, int done, int total, const EcuFaultRec* r
             if (!recs[i].responded) continue;
             if ((pass == 0) != (recs[i].count > 0)) continue;
             fprintf(f, "ECU %02X %s %s %d\n", (unsigned)recs[i].addr, recs[i].tag, recs[i].name, recs[i].count);
+            if (recs[i].sgbd) {
+                fprintf(f, "SGBD %06X\n", recs[i].sgbd & 0xFFFFFFu);
+            }
             for (int j = 0; j < recs[i].count; ++j) {
                 fprintf(f, "DTC %06X %02X\n", recs[i].codes[j] & 0xFFFFFFu, (unsigned)recs[i].status[j]);
             }
@@ -470,6 +474,14 @@ static void writeFaultsFile(int state, int done, int total, const EcuFaultRec* r
     }
     fclose(f);
     rename(kFaultsTmp, kFaultsFile);
+}
+
+static unsigned int parseSgbdF150(const unsigned char* b, int n) {
+    if (!b || n < 3) return 0;
+    if (b[0] == 0x0F) return ((unsigned int)b[0] << 16) | ((unsigned int)b[1] << 8) | (unsigned int)b[2];
+    if (n >= 4 && b[0] == 0x00 && b[1] == 0x0F)
+        return ((unsigned int)b[1] << 16) | ((unsigned int)b[2] << 8) | (unsigned int)b[3];
+    return ((unsigned int)b[0] << 16) | ((unsigned int)b[1] << 8) | (unsigned int)b[2];
 }
 
 static void scanDtcs(UdsData& u) {
@@ -509,14 +521,18 @@ static void scanDtcs(UdsData& u) {
         {0x06, "TRSVC", "Cameras"},
         {0x5D, "KAFAS", "DriverCam"},
         {0x17, "EKP",   "FuelPump"},
-        {0x6B, "HKFM",  "Tailgate"},
+        {0x0D, "HKFM",  "Tailgate"},
+        {0x6B, "HKL",   "TailgateAlt"},
         {0x37, "AMP",   "Amplifier"},
         {0x56, "FZD",   "Roof"},
         {0x6D, "SMFA",  "DriverSeat"},
-        {0x20, "RDC",   "TyrePressure"}
+        {0x20, "RDC",   "TyrePressure"},
+        {0x5E, "GWS",   "GearSelector"},
+        {0x67, "ZBE",   "iDriveKnob"},
+        {0x08, "SWW",   "BlindSpot"}
     };
     const int kN = (int)(sizeof(kTargets) / sizeof(kTargets[0]));
-    static EcuFaultRec recs[32];
+    static EcuFaultRec recs[40];
     memset(recs, 0, sizeof(recs));
     for (int i = 0; i < kN; ++i) {
         recs[i].addr = kTargets[i].ecu;
@@ -529,10 +545,15 @@ static void scanDtcs(UdsData& u) {
 
     for (int t = 0; t < kN; ++t) {
         int n = -1;
+        unsigned char sgbdBuf[16];
         if (kTargets[t].ecu == HSFZ_ECU_HU) {
             int hs = hsfz_connect("127.0.0.1", HSFZ_PORT, 350, err, sizeof(err));
             if (hs >= 0) {
                 n = hsfz_read_dtcs(hs, HSFZ_ECU_HU, 0x0C, recs[t].codes, recs[t].status, 32, 600);
+                if (n >= 0) {
+                    int sn = hsfz_read_did(hs, HSFZ_ECU_HU, 0xF150, sgbdBuf, sizeof(sgbdBuf), 250);
+                    if (sn >= 3) recs[t].sgbd = parseSgbdF150(sgbdBuf, sn);
+                }
                 close(hs);
             }
         } else if (useMost || s >= 0) {
@@ -540,6 +561,10 @@ static void scanDtcs(UdsData& u) {
             n = udsReadDtcs(s, kTargets[t].ecu, 0x0C, recs[t].codes, recs[t].status, 32, ms);
             if (n < 0 && (kTargets[t].ecu == HSFZ_ECU_DDE || kTargets[t].ecu == HSFZ_ECU_EGS)) {
                 n = udsReadDtcs(s, kTargets[t].ecu, 0x0F, recs[t].codes, recs[t].status, 32, 700);
+            }
+            if (n >= 0) {
+                int sn = udsReadDid(s, kTargets[t].ecu, 0xF150, sgbdBuf, sizeof(sgbdBuf), 250);
+                if (sn >= 3) recs[t].sgbd = parseSgbdF150(sgbdBuf, sn);
             }
         }
         if (n >= 0) {
