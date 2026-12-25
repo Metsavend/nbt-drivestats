@@ -48,6 +48,11 @@ static int udsReadDtcs(int s, uint8_t ecu, uint8_t mask, unsigned int* codes, un
     return hsfz_read_dtcs(s, ecu, mask, codes, st, maxN, ms);
 }
 
+static int udsClearDtcs(int s, uint8_t ecu, int ms) {
+    if (s < 0) { usleep(80000); return g_mostUds.clearDtcs(ecu, ms); }
+    return hsfz_clear_dtcs(s, ecu, ms);
+}
+
 static void onSig(int) { g_stop = 1; }
 
 static long long nowMs() {
@@ -430,6 +435,7 @@ static void pollUds(UdsData& u) {
 
 static const char* const kFaultsFile = "/fs/ram3/nbt-ds-faults.txt";
 static const char* const kFaultsTmp  = "/fs/ram3/nbt-ds-faults.tmp";
+static const char* const kClearFile  = "/fs/ram3/nbt-ds-clear.txt";
 
 struct EcuFaultRec {
     unsigned char addr;
@@ -552,6 +558,89 @@ static void scanDtcs(UdsData& u) {
     writeFaultsFile(1, kN, kN, recs, kN); /* state=1: done */
     u.dtcScanned = true;
     if (s >= 0) close(s);
+}
+
+static void writeClearStatus(const char* status, const char* msg) {
+    FILE* f = fopen(kClearFile, "w");
+    if (!f) return;
+    fprintf(f, "%s %s\n", status, msg);
+    fclose(f);
+    chmod(kClearFile, 0644);
+}
+
+static void clearDtcsCmd(UdsData& u, const CdsData& cds, const char* arg) {
+    /* Hard safety interlock: NEVER clear fault memory while moving! */
+    if (cds.speedKmh > 0.5) {
+        writeClearStatus("ERR", "Vehicle is moving! Stop car, shift to Park (P), ignition ON / engine OFF.");
+        return;
+    }
+    char err[64];
+    bool useMost = g_mostUds.ready();
+    int s = -1;
+    if (!useMost) {
+        if (u.zgwIp[0]) s = hsfz_connect(u.zgwIp, HSFZ_PORT, 800, err, sizeof(err));
+        if (s < 0) {
+            if (hsfz_discover_zgw(u.zgwIp, sizeof(u.zgwIp), 800))
+                s = hsfz_connect(u.zgwIp, HSFZ_PORT, 800, err, sizeof(err));
+        }
+    }
+    int okCount = 0, tryCount = 0;
+    if (arg && strncmp(arg, "all", 3) == 0) {
+        /* Clear every ECU that had faults in the last scan (read from kFaultsFile) */
+        FILE* ff = fopen(kFaultsFile, "r");
+        unsigned char addrs[32];
+        int nAddrs = 0;
+        if (ff) {
+            char line[128];
+            while (fgets(line, sizeof(line), ff) && nAddrs < 32) {
+                unsigned int addr = 0;
+                int cnt = 0;
+                char tag[16], nm[48];
+                if (strncmp(line, "ECU ", 4) == 0) {
+                    /* Last token on ECU line is fault count */
+                    char* lastSp = strrchr(line, ' ');
+                    if (lastSp && sscanf(line, "ECU %x %15s", &addr, tag) == 2 && sscanf(lastSp + 1, "%d", &cnt) == 1 && cnt > 0) {
+                        (void)nm;
+                        addrs[nAddrs++] = (unsigned char)addr;
+                    }
+                }
+            }
+            fclose(ff);
+        }
+        for (int i = 0; i < nAddrs; ++i) {
+            ++tryCount;
+            int rc = -1;
+            if (addrs[i] == HSFZ_ECU_HU) {
+                int hs = hsfz_connect("127.0.0.1", HSFZ_PORT, 400, err, sizeof(err));
+                if (hs >= 0) { rc = hsfz_clear_dtcs(hs, HSFZ_ECU_HU, 800); close(hs); }
+            } else if (useMost || s >= 0) {
+                rc = udsClearDtcs(s, addrs[i], 900);
+            }
+            if (rc == 0) ++okCount;
+            usleep(60000);
+        }
+    } else if (arg && arg[0]) {
+        unsigned int addr = 0;
+        if (sscanf(arg, "%x", &addr) == 1 && addr <= 0xFFu) {
+            tryCount = 1;
+            int rc = -1;
+            if ((unsigned char)addr == HSFZ_ECU_HU) {
+                int hs = hsfz_connect("127.0.0.1", HSFZ_PORT, 400, err, sizeof(err));
+                if (hs >= 0) { rc = hsfz_clear_dtcs(hs, HSFZ_ECU_HU, 800); close(hs); }
+            } else if (useMost || s >= 0) {
+                rc = udsClearDtcs(s, (unsigned char)addr, 900);
+            }
+            if (rc == 0) okCount = 1;
+        }
+    }
+    if (s >= 0) close(s);
+    char msg[96];
+    snprintf(msg, sizeof(msg), "Cleared %d/%d ECU(s). Re-scanning...", okCount, tryCount);
+    writeClearStatus(okCount > 0 ? "OK" : "ERR", msg);
+    if (okCount > 0) {
+        usleep(300000);
+        scanDtcs(u);
+    }
 }
 
 struct PerfState {
@@ -752,6 +841,11 @@ int main() {
                 savePerfBest(perf);
             }
             else if (strncmp(cmd, "scan_dtc", 8) == 0) { scanDtcs(uds); }
+            else if (strncmp(cmd, "clear_dtc", 9) == 0) {
+                const char* arg = cmd + 9;
+                while (*arg == ' ') ++arg;
+                clearDtcsCmd(uds, cds, arg);
+            }
             else if (strncmp(cmd, "poll", 4) == 0) {
                 if (!uds.probeDone) runDidProbe(uds);
                 nextUds = now;

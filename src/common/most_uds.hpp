@@ -165,6 +165,14 @@ public:
         return found;
     }
 
+    int clearDtcs(uint8_t ecu, int timeoutMs) {
+        uint8_t req[4] = { 0x14, 0xFF, 0xFF, 0xFF };
+        uint8_t rsp[32];
+        int n = txrx(ecu, req, 4, rsp, sizeof(rsp), timeoutMs);
+        if (n >= 1 && rsp[0] == 0x54) return 0;
+        return -1;
+    }
+
 private:
     enum { kFBlock = 0x06, kInst = 0xF0, kFkt = 0x050 };
 

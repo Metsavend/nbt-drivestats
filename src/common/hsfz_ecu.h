@@ -400,4 +400,13 @@ static int hsfz_read_dtcs(int s, unsigned char ecu, unsigned char status_mask,
     return -100;
 }
 
+static int hsfz_clear_dtcs(int s, unsigned char ecu, int timeout_ms)
+{
+    unsigned char req[4] = { 0x14, 0xFF, 0xFF, 0xFF };
+    unsigned char resp[32];
+    int n = hsfz_uds_request(s, ecu, req, 4, resp, sizeof(resp), timeout_ms);
+    if (n >= 1 && resp[0] == 0x54) return 0;
+    return -1;
+}
+
 #endif
