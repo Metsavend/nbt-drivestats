@@ -321,6 +321,37 @@ static ds_chart::SportDashData g_curSd;
 static ds_chart::InjectorDashData g_curId;
 static ds_chart::BatteryDashData g_curBd;
 static ds_chart::DtcDashData g_curDd;
+static ds_chart::WarmupTraceData g_wt;
+static int g_traceTick = 0;
+
+static void pushHist(float* arr, int& count, float v) {
+    if (count < 60) arr[count++] = v;
+    else { memmove(arr, arr + 1, 59 * sizeof(float)); arr[59] = v; }
+}
+
+static void recordLiveTraces() {
+    ++g_traceTick;
+    float spd = (float)(g_cds.speed > 0.1 ? g_cds.speed : g_curPd.speedKmh);
+    pushHist(g_curPd.speedTrace, g_curPd.traceCount, spd);
+    double bst = g_curSd.boostBar != 0.0 ? g_curSd.boostBar : g_curEd.boostBar;
+    if (bst > g_wt.peakBoostBar) g_wt.peakBoostBar = bst;
+    g_wt.oilC = g_curEd.oilC; g_wt.coolantC = g_curEd.coolantC; g_wt.egsOilC = g_curEd.egsOilC;
+    g_wt.boostBar = bst; g_wt.railBar = g_curEd.railBar; g_wt.udsOk = g_curEd.udsOk;
+    int bc = g_wt.boostCount;
+    pushHist(g_wt.boostHist, bc, (float)bst);
+    int rc = g_wt.boostCount;
+    pushHist(g_wt.railHist, rc, (float)g_curEd.railBar);
+    g_wt.boostCount = bc;
+    if (g_wt.thermCount == 0 || (g_traceTick % 5) == 0) {
+        int tc = g_wt.thermCount;
+        pushHist(g_wt.oilHist, tc, (float)g_curEd.oilC);
+        int tc2 = g_wt.thermCount;
+        pushHist(g_wt.coolHist, tc2, (float)g_curEd.coolantC);
+        int tc3 = g_wt.thermCount;
+        pushHist(g_wt.egsHist, tc3, (float)g_curEd.egsOilC);
+        g_wt.thermCount = tc;
+    }
+}
 static double g_curBars[15] = {-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1};
 static char g_rawBars[160] = "", g_rawEng[256] = "", g_rawPerf[256] = "", g_rawSport[256] = "";
 static char g_rawInj[256] = "", g_rawBatt[256] = "", g_rawDtc[256] = "";
@@ -568,8 +599,8 @@ static bool sendPageImage(int slot, bool force) {
 }
 
 static int fsPageToSlot(int fsPage) {
-    static const int kMap[8] = {7, 3, 0, 1, 2, 4, 5, 8};
-    if (fsPage < 0 || fsPage >= 8) return 7;
+    static const int kMap[9] = {7, 3, 0, 1, 2, 4, 5, 8, 9};
+    if (fsPage < 0 || fsPage >= 9) return 7;
     return kMap[fsPage];
 }
 
@@ -603,6 +634,7 @@ static bool sendFullscreenImage(bool force) {
         ds_chart::renderMGridPng(mg, g_pngBuf, g_langEt);
         break;
     }
+    case 9: ds_chart::renderWarmupTracePng(g_wt, g_pngBuf, g_langEt); break;
     default: {
         ds_chart::CarXrayData xd;
         memset(&xd, 0, sizeof(xd));
@@ -830,6 +862,8 @@ static void refreshModels(bool forceChart = false) {
         fclose(f);
     }
 
+    recordLiveTraces();
+
     /* Render ONLY the currently active page into the single shared raImageModel (210). */
     if (g_activePage == kFsState) {
         sendFullscreenImage(forceChart);
@@ -868,13 +902,13 @@ static bool onOpenFsTab(void*, const bmw::Parcel&) {
 }
 
 static bool onFsNext(void*, const bmw::Parcel&) {
-    g_fsPage = (g_fsPage + 1) % 8;
+    g_fsPage = (g_fsPage + 1) % 9;
     sendFullscreenImage(true);
     return true;
 }
 
 static bool onFsPrev(void*, const bmw::Parcel&) {
-    g_fsPage = (g_fsPage + 7) % 8;
+    g_fsPage = (g_fsPage + 8) % 9;
     sendFullscreenImage(true);
     return true;
 }

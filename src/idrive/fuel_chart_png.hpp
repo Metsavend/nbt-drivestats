@@ -616,6 +616,48 @@ static unsigned renderEngineDpfPng(const EngineDashData& d, uint8_t* outPng, boo
     return encodeRgbPng(rgb, W, H, outPng);
 }
 
+/* Crisp 2px line segment for live telemetry trace graphs */
+static void drawTraceSeg(uint8_t* rgb, int W, int H, int x0, int y0, int x1, int y1,
+                         uint8_t r, uint8_t g, uint8_t b, int yBase = -1) {
+    int dx = x1 - x0, dy = y1 - y0;
+    int steps = (dx < 0 ? -dx : dx);
+    int ady = (dy < 0 ? -dy : dy);
+    if (ady > steps) steps = ady;
+    if (steps < 1) steps = 1;
+    for (int s = 0; s <= steps; ++s) {
+        int px = x0 + (dx * s) / steps;
+        int py = y0 + (dy * s) / steps;
+        if (yBase > py) {
+            for (int fy = py + 2; fy < yBase; ++fy)
+                ds_font::blendPx(rgb, W, H, px, fy, r, g, b, 26);
+        }
+        putPx(rgb, W, H, px, py, r, g, b);
+        putPx(rgb, W, H, px, py + 1, r, g, b);
+        ds_font::blendPx(rgb, W, H, px, py - 1, r, g, b, 120);
+    }
+}
+
+/* Plot a live ring-buffer trace inside box (x, y, w, h) */
+static void drawTraceCurve(uint8_t* rgb, int W, int H, int x, int y, int w, int h,
+                           const float* vals, int count, float vmin, float vmax,
+                           uint8_t r, uint8_t g, uint8_t b, bool fillUnder) {
+    if (!vals || count < 2 || vmax <= vmin) return;
+    int prevX = -1, prevY = -1;
+    for (int i = 0; i < count; ++i) {
+        float f = (vals[i] - vmin) / (vmax - vmin);
+        if (f < 0.0f) f = 0.0f;
+        if (f > 1.0f) f = 1.0f;
+        int px = x + 2 + (i * (w - 4)) / (count > 1 ? count - 1 : 1);
+        int py = y + h - 3 - (int)(f * (h - 6) + 0.5f);
+        if (prevX >= 0) drawTraceSeg(rgb, W, H, prevX, prevY, px, py, r, g, b, fillUnder ? (y + h - 2) : -1);
+        prevX = px; prevY = py;
+    }
+    if (prevX >= 0) {
+        drawFilledCircleAA(rgb, W, H, prevX, prevY, 3, r, g, b);
+        putPx(rgb, W, H, prevX, prevY, 255, 255, 255);
+    }
+}
+
 struct PerfDashData {
     double speedKmh;
     int state;       /* 0 = READY (wait 0 km/h), 1 = ARMED (at 0 km/h), 2 = RUNNING, 3 = FINISHED */
@@ -626,9 +668,11 @@ struct PerfDashData {
     double best0_60;
     double best0_100;
     double best80_120;
+    int traceCount;
+    float speedTrace[60];
 };
 
-/* 3. HD M-LapTimer Performance Acceleration Timer PNG (560x260) */
+/* 3. HD M-LapTimer Sprint Timer + Live Speed Trace Curve PNG (560x260) */
 static unsigned renderPerfTimerPng(const PerfDashData& p, uint8_t* outPng, bool et = false) {
     static uint8_t rgb[kMaxW * kMaxH * 3];
     const int W = 560, H = 260;
@@ -637,33 +681,32 @@ static unsigned renderPerfTimerPng(const PerfDashData& p, uint8_t* outPng, bool 
     fillRect(rgb, W, H, 187, 2, 185, 3, 24, 56, 150);
     fillRect(rgb, W, H, 372, 2, 186, 3, 224, 42, 42);
 
-    /* Left digital speed & live timer card */
-    drawCard(rgb, W, H, 12, 14, 230, 234);
-    ds_font::drawSmoothText(rgb, W, H, 26, 24, et ? "KIIRUS (KM/H)" : "SPEED (KM/H)", 12, 155, 172, 192);
-
     char buf[48];
-    snprintf(buf, sizeof(buf), "%3.0f", p.speedKmh);
-    drawText(rgb, W, H, 34, 52, buf, 7, 250, 252, 255);
 
-    const char* stTxt = et ? "PEATU ALUSTAMISEKS" : "STOP TO ARM";
-    uint8_t sr = 48, sg = 56, sb = 70;
-    if (p.state == 1)      { stTxt = et ? "VALMIS - LAKS!" : "ARMED - GO!"; sr = 28;  sg = 135; sb = 68;  }
-    else if (p.state == 2) { stTxt = et ? "MOODAB..."      : "TIMING...";   sr = 215; sg = 105; sb = 22;  }
-    else if (p.state == 3) { stTxt = et ? "SOIT VALMIS!"   : "RUN DONE!";   sr = 28;  sg = 115; sb = 185; }
-    drawBox(rgb, W, H, 26, 134, 202, 28, sr, sg, sb, 180, 198, 220);
-    ds_font::drawSmoothCentered(rgb, W, H, 127, 141, stTxt, 12, 255, 255, 255);
+    /* LEFT: Live Timer + Speed + Status */
+    drawCard(rgb, W, H, 10, 12, 224, 134, 52, 64, 82);
+    drawMStripeCorner(rgb, W, H, 10, 12, 224, 224, 34, 46);
+    ds_font::drawSmoothText(rgb, W, H, 20, 20, et ? "0-100 SPRINT" : "SPRINT TIMER", 11, 150, 166, 188);
+    snprintf(buf, sizeof(buf), "%.2f", p.curSec);
+    ds_font::drawSmoothText(rgb, W, H, 20, 42, buf, 28, 248, 250, 255);
+    ds_font::drawSmoothText(rgb, W, H, 126, 56, "sec", 13, 155, 172, 194);
+    snprintf(buf, sizeof(buf), "%.0f km/h", p.speedKmh);
+    ds_font::drawSmoothText(rgb, W, H, 20, 82, buf, 16, 86, 212, 255);
 
-    ds_font::drawSmoothText(rgb, W, H, 26, 176, et ? "JOOKSEV AEG" : "ELAPSED TIME", 12, 150, 165, 185);
-    snprintf(buf, sizeof(buf), "%.2f s", p.curSec);
-    ds_font::drawSmoothText(rgb, W, H, 26, 196, buf, 24, 248, 180, 58);
+    const char* stTxt = et ? "PEATU (0 KM/H)" : "STOP TO ARM";
+    uint8_t sr = 38, sg = 46, sb = 60;
+    if (p.state == 1)      { stTxt = et ? "VALMIS - LAKS!" : "ARMED - GO!"; sr = 24;  sg = 118; sb = 62;  }
+    else if (p.state == 2) { stTxt = et ? "MOODAB..."      : "TIMING...";   sr = 195; sg = 92;  sb = 20;  }
+    else if (p.state == 3) { stTxt = et ? "SOIT VALMIS!"   : "RUN DONE!";   sr = 26;  sg = 104; sb = 168; }
+    drawBox(rgb, W, H, 20, 110, 204, 24, sr, sg, sb, 140, 165, 195);
+    ds_font::drawSmoothCentered(rgb, W, H, 122, 115, stTxt, 11, 255, 255, 255);
 
-    /* Right table: Last vs Best times */
-    drawCard(rgb, W, H, 254, 14, 294, 234);
-    ds_font::drawSmoothText(rgb, W, H, 270, 24, "SPRINT", 12, 155, 172, 192);
-    ds_font::drawSmoothText(rgb, W, H, 372, 24, et ? "VIIMANE" : "LAST", 12, 155, 172, 192);
-    ds_font::drawSmoothText(rgb, W, H, 462, 24, et ? "PARIM" : "BEST", 12, 95, 232, 140);
-    fillRect(rgb, W, H, 266, 44, 270, 1, 52, 62, 78);
-
+    /* BOTTOM-LEFT: Last vs Best compact table */
+    drawCard(rgb, W, H, 10, 154, 224, 96, 46, 58, 76);
+    ds_font::drawSmoothText(rgb, W, H, 18, 160, "SPLIT", 10, 140, 156, 178);
+    ds_font::drawSmoothText(rgb, W, H, 92, 160, et ? "VIIMANE" : "LAST", 10, 140, 156, 178);
+    ds_font::drawSmoothText(rgb, W, H, 164, 160, et ? "PARIM" : "BEST", 10, 82, 224, 138);
+    fillRect(rgb, W, H, 16, 174, 210, 1, 42, 52, 68);
     struct Row { const char* label; double last; double best; };
     Row rows[3] = {
         {"0-60",   p.last0_60,   p.best0_60},
@@ -671,15 +714,125 @@ static unsigned renderPerfTimerPng(const PerfDashData& p, uint8_t* outPng, bool 
         {"80-120", p.last80_120, p.best80_120},
     };
     for (int i = 0; i < 3; ++i) {
-        int ry = 58 + i * 62;
-        drawBox(rgb, W, H, 266, ry, 270, 50, 24, 29, 40, 52, 62, 78);
-        ds_font::drawSmoothText(rgb, W, H, 278, ry + 13, rows[i].label, 18, 238, 244, 252);
-        if (rows[i].last > 0.0) snprintf(buf, sizeof(buf), "%.2fs", rows[i].last);
-        else snprintf(buf, sizeof(buf), "--.-");
-        ds_font::drawSmoothText(rgb, W, H, 372, ry + 13, buf, 18, 248, 185, 68);
-        if (rows[i].best > 0.0) snprintf(buf, sizeof(buf), "%.2fs", rows[i].best);
-        else snprintf(buf, sizeof(buf), "--.-");
-        ds_font::drawSmoothText(rgb, W, H, 462, ry + 13, buf, 18, 95, 238, 145);
+        int ry = 180 + i * 22;
+        ds_font::drawSmoothText(rgb, W, H, 18, ry, rows[i].label, 12, 225, 234, 246);
+        if (rows[i].last > 0.0) snprintf(buf, sizeof(buf), "%.2fs", rows[i].last); else snprintf(buf, sizeof(buf), "--.-");
+        ds_font::drawSmoothText(rgb, W, H, 92, ry, buf, 12, 248, 182, 62);
+        if (rows[i].best > 0.0) snprintf(buf, sizeof(buf), "%.2fs", rows[i].best); else snprintf(buf, sizeof(buf), "--.-");
+        ds_font::drawSmoothText(rgb, W, H, 164, ry, buf, 12, 86, 232, 142);
+    }
+
+    /* RIGHT: Live Speed Trace Curve (0..140 km/h) */
+    drawCard(rgb, W, H, 242, 12, 308, 238, 46, 58, 76);
+    ds_font::drawSmoothText(rgb, W, H, 254, 20, et ? "KIIRUSKOVER (KM/H)" : "SPEED TRACE (KM/H)", 11, 150, 166, 188);
+    const int gx = 276, gy = 42, gw = 262, gh = 186;
+    drawBox(rgb, W, H, gx, gy, gw, gh, 12, 16, 22, 42, 52, 68);
+    // Horizontal grid: 100 km/h (target dashed green) and 50 km/h
+    int y100 = gy + gh - 3 - (int)((100.0f / 140.0f) * (gh - 6));
+    int y50  = gy + gh - 3 - (int)((50.0f  / 140.0f) * (gh - 6));
+    for (int dx = 2; dx < gw - 2; dx += 8) fillRect(rgb, W, H, gx + dx, y100, 4, 1, 52, 198, 118);
+    fillRect(rgb, W, H, gx + 1, y50, gw - 2, 1, 32, 40, 54);
+    ds_font::drawSmoothText(rgb, W, H, 246, gy + 2, "140", 10, 130, 146, 168);
+    ds_font::drawSmoothText(rgb, W, H, 246, y100 - 5, "100", 10, 74, 220, 136);
+    ds_font::drawSmoothText(rgb, W, H, 252, y50 - 5, "50", 10, 130, 146, 168);
+    ds_font::drawSmoothText(rgb, W, H, 258, gy + gh - 12, "0", 10, 130, 146, 168);
+
+    if (p.traceCount >= 2) {
+        drawTraceCurve(rgb, W, H, gx, gy, gw, gh, p.speedTrace, p.traceCount, 0.0f, 140.0f, 56, 198, 255, true);
+    } else {
+        ds_font::drawSmoothCentered(rgb, W, H, gx + gw / 2, gy + gh / 2 - 6,
+                                    et ? "Ootan kiiruse andmeid..." : "Waiting for speed trace...", 12, 120, 136, 158);
+    }
+    ds_font::drawSmoothText(rgb, W, H, gx, gy + gh + 6, et ? "Aeg (viimased 60s)" : "Time (last 60s)", 10, 130, 146, 168);
+    ds_font::drawSmoothText(rgb, W, H, gx + gw - 34, gy + gh + 6, et ? "Nuud" : "Now", 10, 130, 146, 168);
+
+    return encodeRgbPng(rgb, W, H, outPng);
+}
+
+/* 3b. Warm-Up Thermal History + Live Boost & Rail Trace PNG (560x260) */
+struct WarmupTraceData {
+    double oilC, coolantC, egsOilC;
+    double boostBar, peakBoostBar, railBar;
+    bool udsOk;
+    int thermCount;
+    float oilHist[60];
+    float coolHist[60];
+    float egsHist[60];
+    int boostCount;
+    float boostHist[60];
+    float railHist[60];
+};
+
+static unsigned renderWarmupTracePng(const WarmupTraceData& w, uint8_t* outPng, bool et = false) {
+    static uint8_t rgb[kMaxW * kMaxH * 3];
+    const int W = 560, H = 260;
+    drawDarkBg(rgb, W, H);
+
+    char buf[48];
+
+    /* TOP HALF: Warm-Up Bars (left) + 5-min Thermal History Graph (right) */
+    drawCard(rgb, W, H, 10, 10, 208, 116, 46, 58, 76);
+    ds_font::drawSmoothText(rgb, W, H, 20, 16, et ? "SOOJENEMINE" : "WARM-UP VIEW", 11, 150, 166, 188);
+    struct TBar { const char* name; double val; uint8_t r, g, b; bool ok; };
+    TBar tb[3] = {
+        { et ? "Oli" : "Oil",     w.oilC,     250, 168, 46, true },
+        { et ? "Vesi" : "Coolant", w.coolantC, 56, 198, 255, true },
+        { "ZF 8HP",               w.egsOilC,  52, 224, 138, w.udsOk && w.egsOilC > 1.0 }
+    };
+    for (int i = 0; i < 3; ++i) {
+        int ry = 36 + i * 28;
+        ds_font::drawSmoothText(rgb, W, H, 20, ry, tb[i].name, 11, 185, 200, 220);
+        if (tb[i].ok) snprintf(buf, sizeof(buf), "%.0f C", tb[i].val); else snprintf(buf, sizeof(buf), "-- C");
+        ds_font::drawSmoothText(rgb, W, H, 166, ry, buf, 12, tb[i].r, tb[i].g, tb[i].b);
+        fillRect(rgb, W, H, 20, ry + 15, 186, 5, 28, 34, 46);
+        double pct = tb[i].ok ? (tb[i].val - 20.0) / 100.0 : 0.0;
+        if (pct < 0.0) pct = 0.0; if (pct > 1.0) pct = 1.0;
+        int fw = (int)(pct * 186.0 + 0.5);
+        if (fw > 0) fillRect(rgb, W, H, 20, ry + 15, fw, 5, tb[i].r, tb[i].g, tb[i].b);
+        // 90C target marker tick
+        int m90 = 20 + (int)(0.70 * 186.0);
+        fillRect(rgb, W, H, m90, ry + 13, 1, 9, 140, 160, 185);
+    }
+
+    drawCard(rgb, W, H, 226, 10, 324, 116, 46, 58, 76);
+    ds_font::drawSmoothText(rgb, W, H, 236, 16, et ? "TEMP AJALUGU (20-120 C)" : "THERMAL HISTORY (20-120 C)", 10, 150, 166, 188);
+    const int tx = 258, ty = 32, tw = 282, th = 82;
+    drawBox(rgb, W, H, tx, ty, tw, th, 12, 16, 22, 40, 50, 66);
+    int y90 = ty + th - 3 - (int)(0.70f * (th - 6));
+    for (int dx = 2; dx < tw - 2; dx += 8) fillRect(rgb, W, H, tx + dx, y90, 4, 1, 60, 82, 74);
+    ds_font::drawSmoothText(rgb, W, H, 232, ty + 1, "120", 9, 130, 146, 168);
+    ds_font::drawSmoothText(rgb, W, H, 238, y90 - 4, "90", 9, 86, 200, 138);
+    ds_font::drawSmoothText(rgb, W, H, 238, ty + th - 10, "20", 9, 130, 146, 168);
+    if (w.thermCount >= 2) {
+        drawTraceCurve(rgb, W, H, tx, ty, tw, th, w.egsHist,  w.thermCount, 20.0f, 120.0f, 52, 224, 138, false);
+        drawTraceCurve(rgb, W, H, tx, ty, tw, th, w.coolHist, w.thermCount, 20.0f, 120.0f, 56, 198, 255, false);
+        drawTraceCurve(rgb, W, H, tx, ty, tw, th, w.oilHist,  w.thermCount, 20.0f, 120.0f, 250, 168, 46, false);
+    }
+
+    /* BOTTOM HALF: Live Boost & Rail Readout (left) + Oscilloscope Trace (right) */
+    drawCard(rgb, W, H, 10, 134, 208, 116, 52, 64, 82);
+    drawMStripeCorner(rgb, W, H, 10, 134, 208, 224, 34, 46);
+    ds_font::drawSmoothText(rgb, W, H, 20, 142, et ? "TURBO & KUTUSELATT" : "BOOST & RAIL TRACE", 10, 150, 166, 188);
+    if (w.udsOk) snprintf(buf, sizeof(buf), "%.2f bar", w.boostBar); else snprintf(buf, sizeof(buf), "-- bar");
+    ds_font::drawSmoothText(rgb, W, H, 20, 160, buf, 22, 56, 208, 255);
+    snprintf(buf, sizeof(buf), "PEAK %.2f bar", w.peakBoostBar);
+    ds_font::drawSmoothText(rgb, W, H, 20, 190, buf, 11, 145, 166, 190);
+    fillRect(rgb, W, H, 20, 208, 186, 1, 42, 52, 68);
+    ds_font::drawSmoothText(rgb, W, H, 20, 216, et ? "Latt:" : "Rail:", 12, 165, 180, 200);
+    if (w.udsOk) snprintf(buf, sizeof(buf), "%.0f bar", w.railBar); else snprintf(buf, sizeof(buf), "-- bar");
+    ds_font::drawSmoothText(rgb, W, H, 74, 216, buf, 14, 250, 178, 65);
+
+    drawCard(rgb, W, H, 226, 134, 324, 116, 46, 58, 76);
+    ds_font::drawSmoothText(rgb, W, H, 236, 140, et ? "LIVE BOOST (0-2.5) + RAIL" : "LIVE BOOST (0-2.5) + RAIL", 10, 150, 166, 188);
+    const int bx = 258, by = 156, bw = 282, bh = 82;
+    drawBox(rgb, W, H, bx, by, bw, bh, 12, 16, 22, 40, 50, 66);
+    fillRect(rgb, W, H, bx + 1, by + bh / 2, bw - 2, 1, 32, 40, 54);
+    ds_font::drawSmoothText(rgb, W, H, 234, by + 1, "2.5", 9, 56, 198, 255);
+    ds_font::drawSmoothText(rgb, W, H, 234, by + bh / 2 - 4, "1.2", 9, 130, 146, 168);
+    ds_font::drawSmoothText(rgb, W, H, 242, by + bh - 10, "0", 9, 130, 146, 168);
+    if (w.boostCount >= 2) {
+        drawTraceCurve(rgb, W, H, bx, by, bw, bh, w.railHist,  w.boostCount, 0.0f, 1800.0f, 250, 168, 46, false);
+        drawTraceCurve(rgb, W, H, bx, by, bw, bh, w.boostHist, w.boostCount, 0.0f, 2.5f,    56, 208, 255, true);
     }
 
     return encodeRgbPng(rgb, W, H, outPng);
@@ -1371,22 +1524,22 @@ static unsigned renderFullscreenCockpitPng(const FullscreenMeta& m, uint8_t* out
     fillRect(rgb, W, H, 320, 0, 320, 3, 24, 62, 168);
     fillRect(rgb, W, H, 640, 0, 320, 3, 224, 34, 46);
 
-    /* Slim top tab bar (8 pages, y=6..30) */
-    static const char* kTabsEn[8] = {"X-RAY", "GAUGES", "FUEL", "DPF", "0-100", "INJ", "BATT", "M-GRID"};
-    static const char* kTabsEt[8] = {"RONTG", "KELLAD", "KUTUS", "DPF", "0-100", "PIHUST", "AKU", "M-GRID"};
+    /* Slim top tab bar (9 pages, y=6..30) */
+    static const char* kTabsEn[9] = {"X-RAY", "GAUGES", "FUEL", "DPF", "0-100", "INJ", "BATT", "M-GRID", "TRACE"};
+    static const char* kTabsEt[9] = {"RONTG", "KELLAD", "KUTUS", "DPF", "0-100", "PIHUST", "AKU", "M-GRID", "GRAAFIK"};
     int tx = 8;
-    for (int i = 0; i < 8; ++i) {
+    for (int i = 0; i < 9; ++i) {
         const char* lbl = et ? kTabsEt[i] : kTabsEn[i];
-        int tw = 76;
+        int tw = 68;
         bool act = (i == m.fsPage);
         if (act) {
             drawBox(rgb, W, H, tx, 6, tw, 24, 175, 62, 12, 255, 138, 44);
-            ds_font::drawSmoothCentered(rgb, W, H, tx + tw / 2, 11, lbl, 12, 255, 255, 255);
+            ds_font::drawSmoothCentered(rgb, W, H, tx + tw / 2, 11, lbl, 11, 255, 255, 255);
         } else {
             drawBox(rgb, W, H, tx, 6, tw, 24, 20, 25, 34, 52, 64, 82);
-            ds_font::drawSmoothCentered(rgb, W, H, tx + tw / 2, 11, lbl, 12, 155, 170, 190);
+            ds_font::drawSmoothCentered(rgb, W, H, tx + tw / 2, 11, lbl, 11, 155, 170, 190);
         }
-        tx += tw + 5;
+        tx += tw + 4;
     }
 
     /* Top-right Live Speed + Gear + Poll Rate pill */
