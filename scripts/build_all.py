@@ -49,7 +49,7 @@ def build_all():
         "-shared", "-fPIC", "-fno-exceptions", "-fno-rtti",
         "-Wl,-z,defs", "-Wl,-soname,libNbtDriveStatsMain.so",
         str(ROOT / "src" / "idrive" / "ds_plugin.cpp"),
-        "-L" + hmi_libs.as_posix(), "-lAppFramework.A", "-lCoreFramework.A",
+        "-L" + hmi_libs.as_posix(), "-lAppFramework.A", "-lCoreFramework.A", "-lm",
         "-o", str(BUILD_DIR / "libNbtDriveStatsMain.so"),
     ], env)
 

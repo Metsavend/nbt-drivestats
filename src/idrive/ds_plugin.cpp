@@ -568,8 +568,8 @@ static bool sendPageImage(int slot, bool force) {
 }
 
 static int fsPageToSlot(int fsPage) {
-    static const int kMap[7] = {7, 3, 0, 1, 2, 4, 5};
-    if (fsPage < 0 || fsPage >= 7) return 7;
+    static const int kMap[8] = {7, 3, 0, 1, 2, 4, 5, 8};
+    if (fsPage < 0 || fsPage >= 8) return 7;
     return kMap[fsPage];
 }
 
@@ -590,6 +590,19 @@ static bool sendFullscreenImage(bool force) {
     case 3: ds_chart::renderSportTurboPng(g_curSd, g_pngBuf, g_langEt); break;
     case 4: ds_chart::renderInjectorsPng(g_curId, g_pngBuf, g_langEt); break;
     case 5: ds_chart::renderBatteryIbsPng(g_curBd, g_pngBuf, g_langEt); break;
+    case 8: {
+        ds_chart::MGridData mg;
+        memset(&mg, 0, sizeof(mg));
+        mg.oilC = g_curEd.oilC; mg.boostBar = g_curSd.boostBar != 0.0 ? g_curSd.boostBar : g_curEd.boostBar;
+        mg.coolantC = g_curEd.coolantC; mg.egsOilC = g_curEd.egsOilC; mg.railBar = g_curEd.railBar;
+        mg.liveL100 = g_curSd.liveL100; mg.sootG = g_curEd.sootG; mg.dpfTempC = g_curEd.dpfTempC;
+        mg.battSocPct = g_curBd.socPct;
+        mg.battV = g_curBd.voltageV > 5.0 ? g_curBd.voltageV : g_curEd.battV;
+        mg.regenActive = g_curEd.regenActive; mg.udsOk = g_curEd.udsOk; mg.battOk = g_curBd.udsOk;
+        snprintf(mg.egsGear, sizeof(mg.egsGear), "%s", g_curEd.egsGear);
+        ds_chart::renderMGridPng(mg, g_pngBuf, g_langEt);
+        break;
+    }
     default: {
         ds_chart::CarXrayData xd;
         memset(&xd, 0, sizeof(xd));
@@ -855,13 +868,13 @@ static bool onOpenFsTab(void*, const bmw::Parcel&) {
 }
 
 static bool onFsNext(void*, const bmw::Parcel&) {
-    g_fsPage = (g_fsPage + 1) % 7;
+    g_fsPage = (g_fsPage + 1) % 8;
     sendFullscreenImage(true);
     return true;
 }
 
 static bool onFsPrev(void*, const bmw::Parcel&) {
-    g_fsPage = (g_fsPage + 6) % 7;
+    g_fsPage = (g_fsPage + 7) % 8;
     sendFullscreenImage(true);
     return true;
 }

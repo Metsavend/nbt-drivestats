@@ -374,6 +374,12 @@ static const Entry kDb[] = {
     { 0x8029A6, "SMFA: driver seat cushion heating temp sensor faulty", "SMFA: juhiistme padja soojendusanduri viga" },
     { 0x8029A9, "SMFA: driver seat backrest heating temp sensor faulty", "SMFA: juhiistme seljatoe soojendusanduri viga" },
     { 0x802A07, "SMFA: driver seat switch block LIN variant mismatch", "SMFA: juhiistme lulitibloki LIN variandi viga" },
+    { 0x802C07, "SMBF: passenger seat switch block LIN variant mismatch", "SMBF: korvalistuja istme lulitibloki LIN variandi viga" },
+    { 0x801740, "HKFM: tailgate spindle drive / normalization fault", "HKFM: tagaluugi spindliajami / kalibreerimise viga" },
+    { 0x801744, "HKFM: tailgate drive Hall sensor / position fault", "HKFM: tagaluugi ajami Halli anduri / asendi viga" },
+    { 0x801745, "HKFM: tailgate drive motor / anti-trap fault", "HKFM: tagaluugi ajami mootori / takistuskaitse viga" },
+    { 0x802830, "AHM: trailer hitch swivel drive / position fault", "AHM: haagisekonksu ajami / asendi viga" },
+    { 0x802832, "AHM: trailer hitch locking / Hall sensor fault", "AHM: haagisekonksu lukustuse / Halli anduri viga" },
 };
 
 static inline const char* lookup(uint32_t code, bool et) {

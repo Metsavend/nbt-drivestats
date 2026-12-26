@@ -7,6 +7,7 @@
 #ifndef NBT_DS_FUEL_CHART_PNG_HPP
 #define NBT_DS_FUEL_CHART_PNG_HPP
 
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -218,6 +219,157 @@ static void drawCard(uint8_t* rgb, int W, int H, int x, int y, int w, int h,
     fillRect(rgb, W, H, x + 1, y + 1, w - 2, 1, 30, 38, 52);
 }
 
+/* Filled circle with smooth anti-aliased edge */
+static void drawFilledCircleAA(uint8_t* rgb, int W, int H, int cx, int cy, int rad, uint8_t r, uint8_t g, uint8_t b) {
+    for (int dy = -rad - 1; dy <= rad + 1; ++dy) {
+        for (int dx = -rad - 1; dx <= rad + 1; ++dx) {
+            double dist = sqrt((double)(dx * dx + dy * dy));
+            if (dist <= rad - 0.5) putPx(rgb, W, H, cx + dx, cy + dy, r, g, b);
+            else if (dist < rad + 0.5) {
+                uint8_t a = (uint8_t)((rad + 0.5 - dist) * 255.0);
+                ds_font::blendPx(rgb, W, H, cx + dx, cy + dy, r, g, b, a);
+            }
+        }
+    }
+}
+
+/* Thick anti-aliased circle ring */
+static void drawRingAA(uint8_t* rgb, int W, int H, int cx, int cy, int rad, int thick, uint8_t r, uint8_t g, uint8_t b) {
+    double inner = rad - thick * 0.5, outer = rad + thick * 0.5;
+    for (int dy = -rad - thick; dy <= rad + thick; ++dy) {
+        for (int dx = -rad - thick; dx <= rad + thick; ++dx) {
+            double d = sqrt((double)(dx * dx + dy * dy));
+            if (d >= inner && d <= outer) putPx(rgb, W, H, cx + dx, cy + dy, r, g, b);
+            else if (d >= inner - 1.0 && d < inner)
+                ds_font::blendPx(rgb, W, H, cx + dx, cy + dy, r, g, b, (uint8_t)((d - (inner - 1.0)) * 255.0));
+            else if (d > outer && d <= outer + 1.0)
+                ds_font::blendPx(rgb, W, H, cx + dx, cy + dy, r, g, b, (uint8_t)((outer + 1.0 - d) * 255.0));
+        }
+    }
+}
+
+/* BMW M-Performance diagonal 3-stripe accent in top-right corner of a card */
+static void drawMStripeCorner(uint8_t* rgb, int W, int H, int cardX, int cardY, int cardW,
+                              uint8_t r, uint8_t g, uint8_t b) {
+    const int baseX = cardX + cardW - 36;
+    for (int s = 0; s < 3; ++s) {
+        int sx = baseX + s * 9;
+        uint8_t sr = (uint8_t)(r * (0.45 + 0.27 * s));
+        uint8_t sg = (uint8_t)(g * (0.45 + 0.27 * s));
+        uint8_t sb = (uint8_t)(b * (0.45 + 0.27 * s));
+        for (int dy = 0; dy < 18; ++dy) {
+            int px = sx + (18 - dy) / 2;
+            for (int w = 0; w < 4; ++w) {
+                int xx = px + w;
+                if (xx > cardX + 1 && xx < cardX + cardW - 1)
+                    putPx(rgb, W, H, xx, cardY + 2 + dy, sr, sg, sb);
+            }
+        }
+    }
+}
+
+/* Segmented BMW ID6/ID7 LED Arc Gauge (240 deg sweep from 150 deg to 390 deg, 30 radial ticks).
+ * colorMode: 0=Thermal (blue->green->amber->red), 1=Boost/RPM (cyan->white->amber->red), 2=DPF (green->amber->red) */
+static void drawSegmentedArcGauge(uint8_t* rgb, int W, int H, int cx, int cy, int rOut, int rIn,
+                                  double pct, int colorMode, const char* bigVal, const char* unitStr,
+                                  const char* titleStr, const char* subStr) {
+    if (pct < 0.0) pct = 0.0;
+    if (pct > 1.0) pct = 1.0;
+    const int nSeg = 32;
+    const double startDeg = 140.0;
+    const double sweepDeg = 260.0;
+    const int litSeg = (int)(pct * nSeg + 0.5);
+
+    for (int dy = -rOut - 2; dy <= rOut + 2; ++dy) {
+        for (int dx = -rOut - 2; dx <= rOut + 2; ++dx) {
+            double dist = sqrt((double)(dx * dx + dy * dy));
+            if (dist < rIn || dist > rOut) continue;
+            double ang = atan2((double)dy, (double)dx) * 180.0 / 3.14159265358979323846;
+            if (ang < 0.0) ang += 360.0;
+            double rel = ang - startDeg;
+            if (rel < 0.0) rel += 360.0;
+            if (rel > sweepDeg) continue;
+
+            double f = rel / sweepDeg;
+            double segPos = f * nSeg;
+            int idx = (int)segPos;
+            double frac = segPos - idx;
+            if (frac < 0.14 || frac > 0.86) continue; // crisp dark radial gap between LED segments
+
+            uint8_t r = 34, g = 42, b = 56;
+            if (idx < litSeg) {
+                if (colorMode == 0) { // Thermal: blue -> green -> amber -> red
+                    if (f < 0.30)      { r = 56;  g = 188; b = 248; }
+                    else if (f < 0.72) { r = 46;  g = 224; b = 132; }
+                    else if (f < 0.86) { r = 250; g = 165; b = 38;  }
+                    else               { r = 242; g = 58;  b = 52;  }
+                } else if (colorMode == 1) { // Boost / RPM: cyan -> pure white -> amber -> red
+                    if (f < 0.35)      { r = 64;  g = 196; b = 255; }
+                    else if (f < 0.72) { r = 232; g = 242; b = 255; }
+                    else if (f < 0.86) { r = 250; g = 158; b = 38;  }
+                    else               { r = 242; g = 52;  b = 52;  }
+                } else { // DPF: green -> yellow-amber -> red
+                    if (f < 0.55)      { r = 46;  g = 220; b = 138; }
+                    else if (f < 0.82) { r = 250; g = 178; b = 42;  }
+                    else               { r = 242; g = 58;  b = 52;  }
+                }
+            } else {
+                // Dim background zone tint on unlit segments so redline/green zone is visible
+                if (f >= 0.86) { r = 74; g = 26; b = 30; }
+                else if (colorMode == 0 && f >= 0.30 && f < 0.72) { r = 24; g = 52; b = 42; }
+            }
+            putPx(rgb, W, H, cx + dx, cy + dy, r, g, b);
+        }
+    }
+
+    if (bigVal && bigVal[0])
+        ds_font::drawSmoothCentered(rgb, W, H, cx, cy - 14, bigVal, 22, 248, 250, 255);
+    if (unitStr && unitStr[0])
+        ds_font::drawSmoothCentered(rgb, W, H, cx, cy + 12, unitStr, 12, 150, 168, 192);
+    if (titleStr && titleStr[0])
+        ds_font::drawSmoothCentered(rgb, W, H, cx, cy + rOut - 8, titleStr, 12, 225, 234, 246);
+    if (subStr && subStr[0])
+        ds_font::drawSmoothCentered(rgb, W, H, cx, cy + rOut + 8, subStr, 11, 74, 224, 172);
+}
+
+/* Horizontal segmented LED bar (DPF Soot / Ash style) */
+static void drawSegmentedLedBarH(uint8_t* rgb, int W, int H, int x, int y, int w, int h, int nSeg,
+                                 double pct, uint8_t r, uint8_t g, uint8_t b) {
+    if (pct < 0.0) pct = 0.0;
+    if (pct > 1.0) pct = 1.0;
+    int lit = (int)(pct * nSeg + 0.5);
+    int step = w / nSeg;
+    int bw = step - 2; if (bw < 2) bw = 2;
+    for (int i = 0; i < nSeg; ++i) {
+        if (i < lit) fillRect(rgb, W, H, x + i * step, y, bw, h, r, g, b);
+        else         fillRect(rgb, W, H, x + i * step, y, bw, h, 30, 38, 52);
+    }
+}
+
+/* Centered Injector Balance Slider (-3.0 .. +3.0 mg/stroke, shaded green tolerance band +-1.5) */
+static void drawCenteredBalanceSlider(uint8_t* rgb, int W, int H, int x, int y, int w,
+                                      double val, bool active) {
+    const int midX = x + w / 2;
+    const int tolW = (int)(w * 0.50); // +-1.5 out of +-3.0 = 50% width
+    fillRect(rgb, W, H, midX - tolW / 2, y - 7, tolW, 15, 18, 42, 38);
+    fillRect(rgb, W, H, x, y, w, 2, 56, 68, 86);
+    fillRect(rgb, W, H, midX, y - 6, 1, 13, 86, 116, 126);
+    if (!active) return;
+    double c = val;
+    if (c > 3.0) c = 3.0;
+    if (c < -3.0) c = -3.0;
+    int px = midX + (int)(c / 3.0 * (w / 2 - 4));
+    double av = c < 0 ? -c : c;
+    uint8_t r = 56, g = 224, b = 200;
+    if (av >= 2.0)      { r = 242; g = 68;  b = 62; }
+    else if (av >= 1.5) { r = 250; g = 165; b = 38; }
+    int x0 = (px < midX) ? px : midX;
+    int bw = (px < midX) ? (midX - px) : (px - midX);
+    if (bw > 0) fillRect(rgb, W, H, x0, y - 1, bw, 4, r, g, b);
+    drawFilledCircleAA(rgb, W, H, px, y + 1, 5, r, g, b);
+    drawFilledCircleAA(rgb, W, H, px, y + 1, 2, 245, 252, 255);
+}
+
 static void drawGradBarV(uint8_t* rgb, int W, int H, int x, int y, int w, int h,
                          uint8_t r, uint8_t g, uint8_t b) {
     if (h <= 0) return;
@@ -346,124 +498,120 @@ struct EngineDashData {
     double iatC;
 };
 
-/* 2. HD BMW-style Engine & DPF Telemetry Card PNG (560x260) */
+/* 2. HD BMW ID6/ID7 DPF Monitor & Thermal Chain PNG (560x260) */
 static unsigned renderEngineDpfPng(const EngineDashData& d, uint8_t* outPng, bool et = false) {
     static uint8_t rgb[kMaxW * kMaxH * 3];
     const int W = 560, H = 260;
     drawDarkBg(rgb, W, H);
 
-    /* Top Card: DPF Health & Regeneration */
-    drawCard(rgb, W, H, 12, 10, 536, 100);
-    /* DPF filter icon */
-    drawBox(rgb, W, H, 24, 22, 28, 18, 28, 34, 46, 245, 145, 45);
-    for (int gy = 26; gy <= 36; gy += 5)
-        for (int gx = 29; gx <= 47; gx += 6)
-            fillRect(rgb, W, H, gx, gy, 2, 2, 250, 175, 70);
-
-    ds_font::drawSmoothText(rgb, W, H, 62, 20, et ? "DPF TAHMAFILTER" : "DPF PARTICULATE FILTER", 18, 238, 244, 252);
-
-    /* Status badge (top right) */
-    if (!d.udsOk) {
-        drawBox(rgb, W, H, 396, 18, 140, 24, 42, 48, 60, 100, 112, 130);
-        ds_font::drawSmoothCentered(rgb, W, H, 466, 23, et ? "UDS OOTEL" : "UDS WAITING", 12, 200, 210, 225);
-    } else if (d.regenActive) {
-        drawBox(rgb, W, H, 376, 18, 160, 24, 175, 32, 26, 255, 100, 82);
-        ds_font::drawSmoothCentered(rgb, W, H, 456, 23, et ? "REGEN AKTIIVNE!" : "REGEN ACTIVE!", 12, 255, 255, 255);
-    } else {
-        drawBox(rgb, W, H, 412, 18, 124, 24, 24, 98, 54, 72, 220, 130);
-        ds_font::drawSmoothCentered(rgb, W, H, 474, 23, et ? "DPF OOTEL" : "DPF IDLE", 12, 230, 255, 240);
-    }
-
-    /* DPF Soot progress bar */
-    double pct = d.udsOk ? (d.sootG / 45.0 * 100.0) : 0.0;
+    double pct = d.udsOk ? (d.sootG / 45.0) : 0.0;
     if (pct < 0.0) pct = 0.0;
-    if (pct > 100.0) pct = 100.0;
-    drawBox(rgb, W, H, 24, 52, 512, 18, 12, 15, 20, 58, 68, 84);
-    int fw = (int)(pct / 100.0 * 508.0 + 0.5);
-    if (fw > 0) {
-        uint8_t r = pct < 55.0 ? 46 : (pct < 80.0 ? 248 : 238);
-        uint8_t g = pct < 55.0 ? 212 : (pct < 80.0 ? 152 : 68);
-        uint8_t b = pct < 55.0 ? 122 : (pct < 80.0 ? 38  : 58);
-        drawGradBarH(rgb, W, H, 26, 54, fw, 14, r, g, b);
-    }
+    if (pct > 1.0) pct = 1.0;
 
-    char buf[64];
-    if (d.udsOk) {
-        snprintf(buf, sizeof(buf), "%s %.1f g (%.0f%%)", et ? "Tahm" : "Soot", d.sootG, pct);
-        ds_font::drawSmoothText(rgb, W, H, 24, 78, buf, 18, 242, 246, 252);
-        snprintf(buf, sizeof(buf), "%s %.1fg", et ? "Tuhk" : "Ash", d.ashG);
-        ds_font::drawSmoothText(rgb, W, H, 218, 81, buf, 12, 180, 194, 212);
-        snprintf(buf, sizeof(buf), "Temp %.0f C", d.dpfTempC);
-        ds_font::drawSmoothText(rgb, W, H, 324, 81, buf, 12, 250, 178, 75);
-        snprintf(buf, sizeof(buf), "%.0f km", d.lastRegenKm);
-        ds_font::drawSmoothText(rgb, W, H, 456, 81, buf, 12, 125, 210, 255);
+    char buf[64], valBuf[32], subBuf[32];
+
+    /* LEFT: DPF Status dot + Big Segmented LED Ring */
+    drawCard(rgb, W, H, 10, 10, 168, 240, 46, 58, 76);
+    if (!d.udsOk) {
+        drawFilledCircleAA(rgb, W, H, 24, 24, 4, 140, 152, 170);
+        ds_font::drawSmoothText(rgb, W, H, 34, 18, et ? "UDS OOTEL" : "UDS Waiting", 12, 175, 188, 205);
+    } else if (d.regenActive) {
+        drawFilledCircleAA(rgb, W, H, 24, 24, 4, 242, 62, 52);
+        ds_font::drawSmoothText(rgb, W, H, 34, 18, et ? "REGEN AKTIIVNE" : "REGEN ACTIVE!", 12, 255, 120, 105);
     } else {
-        ds_font::drawSmoothText(rgb, W, H, 24, 80, et ? "Ootan ZGW / DDE 0x12 andmeid..." : "Waiting for ZGW / DDE 0x12...", 12, 165, 178, 195);
+        drawFilledCircleAA(rgb, W, H, 24, 24, 4, 52, 224, 138);
+        ds_font::drawSmoothText(rgb, W, H, 34, 18, et ? "Filter OK" : "Filter OK", 12, 195, 245, 220);
     }
 
-    /* Middle 3 Temperature Tiles */
-    drawCard(rgb, W, H, 12, 120, 172, 66);
-    fillRect(rgb, W, H, 20, 130, 5, 46, d.coolantC < 60 ? 65 : (d.coolantC > 100 ? 238 : 46),
-             d.coolantC < 60 ? 175 : (d.coolantC > 100 ? 68 : 212),
-             d.coolantC < 60 ? 255 : (d.coolantC > 100 ? 58 : 122));
-    ds_font::drawSmoothText(rgb, W, H, 34, 128, et ? "JAHUTUSVEDELIK" : "COOLANT", 12, 155, 172, 192);
-    snprintf(buf, sizeof(buf), "%.0f C", d.coolantC);
-    ds_font::drawSmoothText(rgb, W, H, 34, 146, buf, 24, 248, 250, 255);
+    if (d.udsOk) snprintf(valBuf, sizeof(valBuf), "%.0f%%", pct * 100.0);
+    else snprintf(valBuf, sizeof(valBuf), "--%%");
+    double remKm = d.udsOk ? ((1.0 - pct) * 450.0) : 0.0;
+    if (remKm < 0.0) remKm = 0.0;
+    if (d.udsOk) snprintf(subBuf, sizeof(subBuf), "~%.0f km", remKm);
+    else snprintf(subBuf, sizeof(subBuf), "DDE 0x12");
 
-    drawCard(rgb, W, H, 194, 120, 172, 66);
-    fillRect(rgb, W, H, 202, 130, 5, 46, d.oilC < 70 ? 65 : (d.oilC > 118 ? 238 : 248),
-             d.oilC < 70 ? 175 : (d.oilC > 118 ? 68 : 168),
-             d.oilC < 70 ? 255 : (d.oilC > 118 ? 58 : 48));
-    ds_font::drawSmoothText(rgb, W, H, 216, 128, et ? "MOOTORI OLI" : "ENGINE OIL", 12, 155, 172, 192);
-    snprintf(buf, sizeof(buf), "%.0f C", d.oilC);
-    ds_font::drawSmoothText(rgb, W, H, 216, 146, buf, 24, 248, 250, 255);
+    drawSegmentedArcGauge(rgb, W, H, 94, 130, 62, 47, pct, 2,
+                          valBuf, et ? "tahm" : "of cycle",
+                          et ? "DPF TASE" : "DPF LOAD", subBuf);
 
-    drawCard(rgb, W, H, 376, 120, 172, 66);
-    bool tccLock = strcmp(d.egsLockup, "LOCK") == 0;
-    bool tccSlip = strcmp(d.egsLockup, "SLIP") == 0;
-    fillRect(rgb, W, H, 384, 130, 5, 46,
-             tccLock ? 55 : (tccSlip ? 250 : 95),
-             tccLock ? 225 : (tccSlip ? 175 : 212),
-             tccLock ? 130 : (tccSlip ? 50 : 255));
-    ds_font::drawSmoothText(rgb, W, H, 398, 128, et ? "ZF 8HP KAST" : "ZF 8HP GEARBOX", 12, 155, 172, 192);
-    if (d.udsOk && d.egsOilC > 1.0) {
-        snprintf(buf, sizeof(buf), "%.0f C", d.egsOilC);
-        ds_font::drawSmoothText(rgb, W, H, 398, 146, buf, 24, 248, 250, 255);
-        if (d.egsGear[0] && d.egsGear[0] != '-') {
-            snprintf(buf, sizeof(buf), "%s", d.egsGear);
-            ds_font::drawSmoothText(rgb, W, H, 498, 150, buf, 16, 115, 220, 255);
-        }
-    } else if (d.udsOk && d.egsGear[0] && d.egsGear[0] != '-') {
-        if (d.egsLockup[0] && d.egsLockup[0] != '-')
-            snprintf(buf, sizeof(buf), "%s %s", d.egsGear, d.egsLockup);
-        else
-            snprintf(buf, sizeof(buf), "%s", d.egsGear);
-        ds_font::drawSmoothText(rgb, W, H, 398, 148, buf, 20,
-                                tccLock ? 95 : (tccSlip ? 250 : 248),
-                                tccLock ? 235 : (tccSlip ? 185 : 250),
-                                tccLock ? 145 : (tccSlip ? 65 : 255));
-    } else {
-        ds_font::drawSmoothText(rgb, W, H, 398, 146, "-- C", 24, 160, 172, 190);
+    /* CENTER: Segmented SOOT & ASH LED bars + Thermal Chain */
+    drawCard(rgb, W, H, 186, 10, 214, 144, 46, 58, 76);
+    ds_font::drawSmoothText(rgb, W, H, 196, 18, et ? "TAHM (SOOT)" : "SOOT", 11, 145, 162, 184);
+    if (d.udsOk) snprintf(buf, sizeof(buf), "%.1f g", d.sootG); else snprintf(buf, sizeof(buf), "-- g");
+    ds_font::drawSmoothText(rgb, W, H, 336, 16, buf, 14, 240, 246, 255);
+    uint8_t sr = pct < 0.55 ? 56 : (pct < 0.80 ? 250 : 242);
+    uint8_t sg = pct < 0.55 ? 188 : (pct < 0.80 ? 165 : 62);
+    uint8_t sb = pct < 0.55 ? 248 : (pct < 0.80 ? 38  : 52);
+    drawSegmentedLedBarH(rgb, W, H, 196, 36, 194, 9, 20, pct, sr, sg, sb);
+
+    ds_font::drawSmoothText(rgb, W, H, 196, 56, et ? "TUHK (ASH)" : "ASH", 11, 145, 162, 184);
+    if (d.udsOk) snprintf(buf, sizeof(buf), "%.1f g", d.ashG); else snprintf(buf, sizeof(buf), "-- g");
+    ds_font::drawSmoothText(rgb, W, H, 336, 54, buf, 14, 220, 228, 240);
+    double ashPct = d.udsOk ? (d.ashG / 60.0) : 0.0;
+    drawSegmentedLedBarH(rgb, W, H, 196, 74, 194, 9, 20, ashPct, 215, 148, 68);
+
+    /* DPF Temp & Last Regen mini row */
+    fillRect(rgb, W, H, 196, 94, 194, 1, 38, 48, 64);
+    ds_font::drawSmoothText(rgb, W, H, 196, 102, et ? "DPF TEMP" : "DPF TEMP", 10, 140, 156, 178);
+    ds_font::drawSmoothText(rgb, W, H, 298, 102, et ? "REGENIST" : "SINCE REGEN", 10, 140, 156, 178);
+    if (d.udsOk) snprintf(buf, sizeof(buf), "%.0f C", d.dpfTempC); else snprintf(buf, sizeof(buf), "-- C");
+    ds_font::drawSmoothText(rgb, W, H, 196, 120, buf, 16, 250, 178, 72);
+    if (d.udsOk) snprintf(buf, sizeof(buf), "%.0f km", d.lastRegenKm); else snprintf(buf, sizeof(buf), "-- km");
+    ds_font::drawSmoothText(rgb, W, H, 298, 120, buf, 16, 110, 212, 255);
+
+    /* Bottom-Center: Exhaust & Engine Thermal Chain (OIL - COOL - EGS - EXT) */
+    drawCard(rgb, W, H, 186, 162, 214, 88, 46, 58, 76);
+    ds_font::drawSmoothText(rgb, W, H, 196, 169, et ? "TEMPERATUURID" : "TEMPERATURES", 10, 140, 156, 178);
+    fillRect(rgb, W, H, 214, 214, 158, 3, 46, 186, 124);
+    const int nx[4] = { 214, 266, 318, 372 };
+    const double nv[4] = { d.oilC, d.coolantC, d.egsOilC, d.extC };
+    const char* nl[4] = { et ? "OLI" : "OIL", et ? "VESI" : "COOL", "ZF8", et ? "VALIS" : "EXT" };
+    for (int i = 0; i < 4; ++i) {
+        bool ok = (i == 3) || (i < 2) || (d.udsOk && nv[i] > 1.0);
+        if (ok) snprintf(buf, sizeof(buf), "%.0f", nv[i]); else snprintf(buf, sizeof(buf), "--");
+        ds_font::drawSmoothCentered(rgb, W, H, nx[i], 188, buf, 14, 242, 248, 255);
+        uint8_t nr = (i == 0 && nv[i] > 115) ? 242 : (i < 2 && nv[i] < 60 ? 56 : 52);
+        uint8_t ng = (i == 0 && nv[i] > 115) ? 62  : (i < 2 && nv[i] < 60 ? 188 : 224);
+        uint8_t nb = (i == 0 && nv[i] > 115) ? 52  : (i < 2 && nv[i] < 60 ? 248 : 138);
+        drawFilledCircleAA(rgb, W, H, nx[i], 215, 5, nr, ng, nb);
+        drawFilledCircleAA(rgb, W, H, nx[i], 215, 2, 16, 20, 28);
+        ds_font::drawSmoothCentered(rgb, W, H, nx[i], 228, nl[i], 10, 150, 166, 188);
     }
 
-    /* Bottom Strip: Boost / Rail / Battery / Exterior */
-    drawCard(rgb, W, H, 12, 196, 536, 54);
-    ds_font::drawSmoothText(rgb, W, H, 26, 203, et ? "TURBO ROHK" : "BOOST", 12, 150, 165, 185);
-    ds_font::drawSmoothText(rgb, W, H, 168, 203, et ? "KUTUSELATT" : "RAIL PRESS", 12, 150, 165, 185);
-    ds_font::drawSmoothText(rgb, W, H, 314, 203, et ? "AKU PINGE" : "BATTERY", 12, 150, 165, 185);
-    ds_font::drawSmoothText(rgb, W, H, 446, 203, et ? "VALIS" : "EXTERIOR", 12, 150, 165, 185);
+    /* RIGHT: 3 stacked M-Performance Pressure/Power Tiles */
+    const int rx = 408, rw = 142, rh = 74;
+    // Tile 1: BOOST
+    drawCard(rgb, W, H, rx, 10, rw, rh, 52, 64, 82);
+    drawMStripeCorner(rgb, W, H, rx, 10, rw, 224, 34, 46);
+    ds_font::drawSmoothText(rgb, W, H, rx + 10, 18, et ? "TURBO" : "BOOST", 10, 145, 162, 184);
+    if (d.udsOk) snprintf(buf, sizeof(buf), "%.2f bar", d.boostBar); else snprintf(buf, sizeof(buf), "-- bar");
+    ds_font::drawSmoothText(rgb, W, H, rx + 10, 36, buf, 18, 105, 225, 255);
+    fillRect(rgb, W, H, rx + 10, 68, rw - 20, 4, 32, 38, 50);
+    int bw1 = d.udsOk ? (int)(d.boostBar / 2.5 * (rw - 20)) : 0;
+    if (bw1 > rw - 20) bw1 = rw - 20; if (bw1 > 0) fillRect(rgb, W, H, rx + 10, 68, bw1, 4, 56, 198, 255);
 
-    if (d.udsOk) snprintf(buf, sizeof(buf), "%.2f bar", d.boostBar); else snprintf(buf, sizeof(buf), "--");
-    ds_font::drawSmoothText(rgb, W, H, 26, 221, buf, 18, 105, 225, 255);
+    // Tile 2: RAIL PRESSURE
+    drawCard(rgb, W, H, rx, 93, rw, rh, 52, 64, 82);
+    drawMStripeCorner(rgb, W, H, rx, 93, rw, 224, 34, 46);
+    ds_font::drawSmoothText(rgb, W, H, rx + 10, 101, et ? "KUTUSELATT" : "RAIL PRESS", 10, 145, 162, 184);
+    if (d.udsOk) snprintf(buf, sizeof(buf), "%.0f bar", d.railBar); else snprintf(buf, sizeof(buf), "-- bar");
+    ds_font::drawSmoothText(rgb, W, H, rx + 10, 119, buf, 18, 250, 178, 65);
+    fillRect(rgb, W, H, rx + 10, 151, rw - 20, 4, 32, 38, 50);
+    int bw2 = d.udsOk ? (int)(d.railBar / 1800.0 * (rw - 20)) : 0;
+    if (bw2 > rw - 20) bw2 = rw - 20; if (bw2 > 0) fillRect(rgb, W, H, rx + 10, 151, bw2, 4, 248, 162, 42);
 
-    if (d.udsOk) snprintf(buf, sizeof(buf), "%.0f bar", d.railBar); else snprintf(buf, sizeof(buf), "--");
-    ds_font::drawSmoothText(rgb, W, H, 168, 221, buf, 18, 248, 178, 65);
-
-    if (d.udsOk) snprintf(buf, sizeof(buf), "%.1f V", d.battV); else snprintf(buf, sizeof(buf), "--");
-    ds_font::drawSmoothText(rgb, W, H, 314, 221, buf, 18, 95, 232, 140);
-
-    snprintf(buf, sizeof(buf), "%.1f C", d.extC);
-    ds_font::drawSmoothText(rgb, W, H, 446, 221, buf, 18, 230, 238, 248);
+    // Tile 3: BATTERY + GEAR
+    drawCard(rgb, W, H, rx, 176, rw, rh, 52, 64, 82);
+    drawMStripeCorner(rgb, W, H, rx, 176, rw, 224, 34, 46);
+    ds_font::drawSmoothText(rgb, W, H, rx + 10, 184, et ? "AKU / KAST" : "BATT / GEAR", 10, 145, 162, 184);
+    if (d.udsOk) snprintf(buf, sizeof(buf), "%.1fV %s", d.battV, (d.egsGear[0] && d.egsGear[0] != '-') ? d.egsGear : "");
+    else snprintf(buf, sizeof(buf), "-- V");
+    ds_font::drawSmoothText(rgb, W, H, rx + 10, 202, buf, 18, 86, 232, 142);
+    fillRect(rgb, W, H, rx + 10, 234, rw - 20, 4, 32, 38, 50);
+    double vPct = d.udsOk ? ((d.battV - 11.5) / 3.2) : 0.0;
+    if (vPct < 0.0) vPct = 0.0; if (vPct > 1.0) vPct = 1.0;
+    int bw3 = (int)(vPct * (rw - 20));
+    if (bw3 > 0) fillRect(rgb, W, H, rx + 10, 234, bw3, 4, 62, 224, 134);
 
     return encodeRgbPng(rgb, W, H, outPng);
 }
@@ -557,81 +705,67 @@ static void drawCircleRing(uint8_t* rgb, int W, int H, int cx, int cy, int rad, 
     }
 }
 
-/* 4. HD Sport & Turbo M-Performance PNG (560x260) */
+/* 4. HD BMW ID6/ID7 Segmented LED Arc Gauges + M-Sport G-Meter PNG (560x260) */
 static unsigned renderSportTurboPng(const SportDashData& s, uint8_t* outPng, bool et = false) {
     static uint8_t rgb[kMaxW * kMaxH * 3];
     const int W = 560, H = 260;
     drawDarkBg(rgb, W, H);
 
     /* BMW M tri-color accent stripe at top */
-    fillRect(rgb, W, H, 2, 2, 185, 4, 42, 158, 228);
-    fillRect(rgb, W, H, 187, 2, 185, 4, 24, 56, 150);
-    fillRect(rgb, W, H, 372, 2, 186, 4, 224, 42, 42);
+    fillRect(rgb, W, H, 2, 2, 185, 3, 42, 158, 228);
+    fillRect(rgb, W, H, 187, 2, 185, 3, 24, 56, 150);
+    fillRect(rgb, W, H, 372, 2, 186, 3, 224, 42, 42);
 
-    /* Left: Large Boost Gauge Card */
-    drawCard(rgb, W, H, 12, 16, 316, 134);
-    ds_font::drawSmoothText(rgb, W, H, 26, 26, et ? "TURBO LAADEROHK" : "TURBO BOOST", 12, 155, 172, 192);
-    char buf[48];
-    snprintf(buf, sizeof(buf), "%.2f bar", s.boostBar);
-    ds_font::drawSmoothText(rgb, W, H, 26, 48, buf, 24, 105, 228, 255);
+    char b1[32], b2[32], b3[32], sub[32];
 
-    /* Segmented 20-block boost bar (0.0 .. 2.5 bar) */
-    double bPct = s.boostBar / 2.5;
-    if (bPct < 0.0) bPct = 0.0;
-    if (bPct > 1.0) bPct = 1.0;
-    int lit = (int)(bPct * 20.0 + 0.5);
-    for (int i = 0; i < 20; ++i) {
-        int bx = 26 + i * 14;
-        uint8_t r = 30, g = 36, b = 48;
-        if (i < lit) {
-            if (i < 11)      { r = 46;  g = 212; b = 122; }
-            else if (i < 16) { r = 248; g = 158; b = 38;  }
-            else             { r = 238; g = 62;  b = 52;  }
-            drawGradBarV(rgb, W, H, bx, 100, 11, 34, r, g, b);
-        } else {
-            fillRect(rgb, W, H, bx, 100, 11, 34, r, g, b);
-        }
-    }
+    /* 3 Segmented LED Arc Gauges: Oil | Boost | Coolant */
+    snprintf(b1, sizeof(b1), "%.0f", s.oilC);
+    const char* oilSub = s.oilC < 70 ? (et ? "kulm" : "cold") : (s.oilC > 115 ? (et ? "kuum" : "hot") : (et ? "soe" : "warm"));
+    drawSegmentedArcGauge(rgb, W, H, 76, 126, 58, 44, (s.oilC - 30.0) / 100.0, 0,
+                          b1, "C", et ? "Mootori oli" : "Engine oil", oilSub);
 
-    /* Bottom-Left: Oil / Coolant / Live Fuel strip */
-    drawCard(rgb, W, H, 12, 160, 316, 88);
-    ds_font::drawSmoothText(rgb, W, H, 26, 170, et ? "OLI" : "OIL", 12, 150, 165, 185);
-    ds_font::drawSmoothText(rgb, W, H, 126, 170, et ? "JAHUTUS" : "COOLANT", 12, 150, 165, 185);
-    ds_font::drawSmoothText(rgb, W, H, 236, 170, et ? "KUTUS" : "L/100", 12, 150, 165, 185);
-    snprintf(buf, sizeof(buf), "%.0f C", s.oilC);
-    ds_font::drawSmoothText(rgb, W, H, 26, 194, buf, 24, 248, 178, 58);
-    snprintf(buf, sizeof(buf), "%.0f C", s.coolantC);
-    ds_font::drawSmoothText(rgb, W, H, 126, 194, buf, 24, 95, 232, 140);
-    snprintf(buf, sizeof(buf), "%.1f", s.liveL100);
-    ds_font::drawSmoothText(rgb, W, H, 236, 194, buf, 24, 238, 244, 252);
+    snprintf(b2, sizeof(b2), "%.2f", s.boostBar);
+    snprintf(sub, sizeof(sub), "%.0f km/h", s.speedKmh);
+    drawSegmentedArcGauge(rgb, W, H, 212, 126, 66, 50, s.boostBar / 2.5, 1,
+                          b2, "bar", et ? "Turbo laaderohk" : "Turbo boost", sub);
 
-    /* Right: Longitudinal G-Meter Target */
-    drawCard(rgb, W, H, 340, 16, 208, 232);
-    ds_font::drawSmoothCentered(rgb, W, H, 444, 24, et ? "G-MEETER" : "G-METER", 12, 155, 172, 192);
+    snprintf(b3, sizeof(b3), "%.0f", s.coolantC);
+    const char* coolSub = s.coolantC < 65 ? (et ? "kulm" : "cold") : (s.coolantC > 105 ? (et ? "kuum" : "hot") : (et ? "soe" : "warm"));
+    drawSegmentedArcGauge(rgb, W, H, 348, 126, 58, 44, (s.coolantC - 30.0) / 90.0, 0,
+                          b3, "C", et ? "Jahutus" : "Coolant", coolSub);
 
-    const int cx = 444, cy = 128;
-    drawCircleRing(rgb, W, H, cx, cy, 62, 68, 82, 102);
-    drawCircleRing(rgb, W, H, cx, cy, 32, 44, 54, 68);
-    fillRect(rgb, W, H, cx - 62, cy, 125, 1, 50, 60, 76);
-    fillRect(rgb, W, H, cx, cy - 62, 1, 125, 50, 60, 76);
+    /* Right Column: M-Performance G-Meter + Live Consumption */
+    drawCard(rgb, W, H, 422, 14, 128, 150, 52, 64, 82);
+    drawMStripeCorner(rgb, W, H, 422, 14, 128, 224, 34, 46);
+    ds_font::drawSmoothText(rgb, W, H, 432, 22, "G-FORCE", 10, 145, 162, 184);
+
+    const int cx = 486, cy = 84;
+    drawRingAA(rgb, W, H, cx, cy, 38, 1, 68, 82, 102);
+    drawRingAA(rgb, W, H, cx, cy, 19, 1, 44, 54, 68);
+    fillRect(rgb, W, H, cx - 38, cy, 77, 1, 46, 56, 72);
+    fillRect(rgb, W, H, cx, cy - 38, 1, 77, 46, 56, 72);
 
     double gClamped = s.gLong;
     if (gClamped > 1.0) gClamped = 1.0;
     if (gClamped < -1.0) gClamped = -1.0;
-    int by = cy - (int)(gClamped * 54.0);
-    for (int dy = -10; dy <= 10; ++dy) {
-        for (int dx = -10; dx <= 10; ++dx) {
-            int d2 = dx * dx + dy * dy;
-            if (d2 <= 100) {
-                uint8_t a = (d2 <= 20) ? 255 : (uint8_t)(220 - (d2 - 20) * 2);
-                if (d2 <= 20) ds_font::blendPx(rgb, W, H, cx + dx, by + dy, 255, 242, 212, 255);
-                else ds_font::blendPx(rgb, W, H, cx + dx, by + dy, 255, 112, 22, a);
-            }
-        }
-    }
+    int by = cy - (int)(gClamped * 32.0);
+    drawFilledCircleAA(rgb, W, H, cx, by, 7, 255, 118, 28);
+    drawFilledCircleAA(rgb, W, H, cx, by, 3, 255, 245, 220);
 
-    snprintf(buf, sizeof(buf), "%+.2fG   MAX %.2fG", s.gLong, s.maxG);
-    ds_font::drawSmoothCentered(rgb, W, H, cx, 214, buf, 12, 225, 234, 246);
+    snprintf(sub, sizeof(sub), "%+.2fG", s.gLong);
+    ds_font::drawSmoothCentered(rgb, W, H, cx, 130, sub, 12, 240, 246, 255);
+    snprintf(sub, sizeof(sub), "MAX %.2fG", s.maxG);
+    ds_font::drawSmoothCentered(rgb, W, H, cx, 146, sub, 10, 155, 172, 192);
+
+    drawCard(rgb, W, H, 422, 172, 128, 76, 52, 64, 82);
+    drawMStripeCorner(rgb, W, H, 422, 172, 128, 224, 34, 46);
+    ds_font::drawSmoothText(rgb, W, H, 432, 180, et ? "KUTUS" : "FUEL", 10, 145, 162, 184);
+    snprintf(sub, sizeof(sub), "%.1f", s.liveL100);
+    ds_font::drawSmoothText(rgb, W, H, 432, 198, sub, 22, 245, 250, 255);
+    ds_font::drawSmoothText(rgb, W, H, 498, 206, "L/100", 11, 150, 168, 190);
+    fillRect(rgb, W, H, 432, 234, 108, 4, 32, 38, 50);
+    int lw = (int)(s.liveL100 / 20.0 * 108.0);
+    if (lw > 108) lw = 108; if (lw > 0) fillRect(rgb, W, H, 432, 234, lw, 4, 235, 58, 52);
 
     return encodeRgbPng(rgb, W, H, outPng);
 }
@@ -642,7 +776,7 @@ struct InjectorDashData {
     double corr[6];   /* mg/hub, typically -3.0 .. +3.0 */
 };
 
-/* 5. HD N47 (4-cyl) / N57 (6-cyl) Injector Smooth-Running Corrections PNG (560x260) */
+/* 5. HD BMW ID6/ID7 Cylinder Rings + Centered Balance Sliders Injectors PNG (560x260) */
 static unsigned renderInjectorsPng(const InjectorDashData& d, uint8_t* outPng, bool et = false) {
     static uint8_t rgb[kMaxW * kMaxH * 3];
     const int W = 560, H = 260;
@@ -650,71 +784,145 @@ static unsigned renderInjectorsPng(const InjectorDashData& d, uint8_t* outPng, b
 
     int nCyl = (d.cylCount == 6) ? 6 : 4;
     char buf[64];
-    snprintf(buf, sizeof(buf), et ? "PIHUSTITE KORREKTSIOON (%d-SIL)" : "INJECTOR CORRECTIONS (%d-CYL)", nCyl);
-    ds_font::drawSmoothText(rgb, W, H, 16, 12, buf, 18, 238, 244, 252);
 
     double maxAbs = 0.0;
     for (int i = 0; i < nCyl; ++i) {
         double a = d.corr[i] < 0 ? -d.corr[i] : d.corr[i];
         if (a > maxAbs) maxAbs = a;
     }
+
+    /* Header status dot + title */
     if (!d.udsOk) {
-        drawBox(rgb, W, H, 412, 10, 134, 24, 42, 48, 60, 100, 112, 130);
-        ds_font::drawSmoothCentered(rgb, W, H, 479, 15, et ? "UDS OOTEL" : "UDS WAITING", 12, 200, 210, 225);
+        drawFilledCircleAA(rgb, W, H, 22, 22, 4, 140, 152, 170);
+        ds_font::drawSmoothText(rgb, W, H, 32, 16, et ? "UDS ootel (DDE 0x12)" : "Waiting for DDE 0x12", 13, 180, 192, 210);
     } else if (maxAbs < 1.5) {
-        drawBox(rgb, W, H, 430, 10, 116, 24, 24, 98, 54, 72, 220, 130);
-        ds_font::drawSmoothCentered(rgb, W, H, 488, 15, et ? "KOIK OK" : "ALL OK", 12, 230, 255, 240);
+        drawFilledCircleAA(rgb, W, H, 22, 22, 4, 52, 224, 178);
+        ds_font::drawSmoothText(rgb, W, H, 32, 16, et ? "Koik pihustid normis" : "All within tolerance", 13, 210, 248, 235);
     } else {
-        drawBox(rgb, W, H, 408, 10, 138, 24, 185, 92, 20, 255, 178, 70);
-        ds_font::drawSmoothCentered(rgb, W, H, 477, 15, et ? "KONTROLLI!" : "CHECK INJ!", 12, 255, 255, 255);
+        drawFilledCircleAA(rgb, W, H, 22, 22, 4, 250, 158, 38);
+        ds_font::drawSmoothText(rgb, W, H, 32, 16, et ? "Kontrolli pihustit!" : "Check injector balance!", 13, 255, 215, 145);
+    }
+    snprintf(buf, sizeof(buf), et ? "%d-SIL PIHUSTID" : "%d-CYL INJECTORS", nCyl);
+    ds_font::drawSmoothText(rgb, W, H, 424, 16, buf, 12, 145, 162, 184);
+
+    /* LEFT: Cylinder Status Pod */
+    drawCard(rgb, W, H, 14, 44, 222, 142, 52, 66, 84);
+    if (nCyl == 4) {
+        for (int i = 0; i < 4; ++i) {
+            int cx = 44 + i * 54, cy = 115;
+            double av = d.udsOk ? (d.corr[i] < 0 ? -d.corr[i] : d.corr[i]) : 0.0;
+            uint8_t r = !d.udsOk ? 90 : (av >= 2.0 ? 242 : (av >= 1.5 ? 250 : 56));
+            uint8_t g = !d.udsOk ? 104 : (av >= 2.0 ? 68  : (av >= 1.5 ? 165 : 224));
+            uint8_t b = !d.udsOk ? 122 : (av >= 2.0 ? 62  : (av >= 1.5 ? 38  : 196));
+            drawRingAA(rgb, W, H, cx, cy, 22, 2, r, g, b);
+            snprintf(buf, sizeof(buf), "%d", i + 1);
+            ds_font::drawSmoothCentered(rgb, W, H, cx, cy - 8, buf, 18, 242, 248, 255);
+        }
+    } else {
+        for (int i = 0; i < 6; ++i) {
+            int cx = 56 + (i % 3) * 68, cy = (i < 3) ? 84 : 146;
+            double av = d.udsOk ? (d.corr[i] < 0 ? -d.corr[i] : d.corr[i]) : 0.0;
+            uint8_t r = !d.udsOk ? 90 : (av >= 2.0 ? 242 : (av >= 1.5 ? 250 : 56));
+            uint8_t g = !d.udsOk ? 104 : (av >= 2.0 ? 68  : (av >= 1.5 ? 165 : 224));
+            uint8_t b = !d.udsOk ? 122 : (av >= 2.0 ? 62  : (av >= 1.5 ? 38  : 196));
+            drawRingAA(rgb, W, H, cx, cy, 20, 2, r, g, b);
+            snprintf(buf, sizeof(buf), "%d", i + 1);
+            ds_font::drawSmoothCentered(rgb, W, H, cx, cy - 8, buf, 16, 242, 248, 255);
+        }
+    }
+    ds_font::drawSmoothText(rgb, W, H, 16, 198, et ? "mg/takt · roheline tsoon +-1.5 mg" : "mg/stroke · green band +-1.5 mg", 11, 145, 162, 184);
+    if (d.udsOk) snprintf(buf, sizeof(buf), "MAX: %.2f mg/stroke", maxAbs);
+    else snprintf(buf, sizeof(buf), "DDE 0x12");
+    ds_font::drawSmoothText(rgb, W, H, 16, 218, buf, 12, 195, 212, 232);
+
+    /* RIGHT: Horizontal Centered Balance Sliders */
+    drawCard(rgb, W, H, 248, 44, 300, 202, 46, 58, 76);
+    int topY = (nCyl == 4) ? 72 : 64;
+    int stepY = (nCyl == 4) ? 44 : 30;
+    for (int i = 0; i < nCyl; ++i) {
+        int ry = topY + i * stepY;
+        snprintf(buf, sizeof(buf), "C%d", i + 1);
+        ds_font::drawSmoothText(rgb, W, H, 258, ry - 6, buf, 12, 165, 182, 204);
+        drawCenteredBalanceSlider(rgb, W, H, 290, ry, 194, d.udsOk ? d.corr[i] : 0.0, d.udsOk);
+        if (d.udsOk) snprintf(buf, sizeof(buf), "%+.2f", d.corr[i]);
+        else snprintf(buf, sizeof(buf), "--");
+        ds_font::drawSmoothText(rgb, W, H, 492, ry - 6, buf, 12, 235, 242, 252);
     }
 
-    const int plotX = 56, plotY = 44, plotW = 488, plotH = 176;
-    const int midY = plotY + plotH / 2;
-    drawCard(rgb, W, H, plotX, plotY, plotW, plotH, 48, 58, 74);
+    return encodeRgbPng(rgb, W, H, outPng);
+}
 
-    /* Subtle green safe-zone band (+-1.0 mg/hub) */
-    int safeH = (int)((1.0 / 3.0) * (plotH / 2 - 6));
-    fillRect(rgb, W, H, plotX + 1, midY - safeH, plotW - 2, safeH * 2, 18, 32, 28);
+/* 5b. BMW M-Performance 3x3 Telemetry Grid PNG (560x260, "NBT Motor" red-stripe style) */
+struct MGridData {
+    double oilC, boostBar, coolantC;
+    double egsOilC, railBar, liveL100;
+    double sootG, dpfTempC, battSocPct, battV;
+    int regenActive;
+    bool udsOk, battOk;
+    char egsGear[12];
+};
 
-    fillRect(rgb, W, H, plotX, midY, plotW, 2, 135, 148, 168);
-    fillRect(rgb, W, H, plotX, plotY + plotH / 4, plotW, 1, 42, 50, 64);
-    fillRect(rgb, W, H, plotX, plotY + (3 * plotH) / 4, plotW, 1, 42, 50, 64);
-    ds_font::drawSmoothText(rgb, W, H, 10, plotY + 2, "+3.0", 12, 165, 180, 200);
-    ds_font::drawSmoothText(rgb, W, H, 16, midY - 7, "0.0", 12, 210, 222, 238);
-    ds_font::drawSmoothText(rgb, W, H, 12, plotY + plotH - 16, "-3.0", 12, 165, 180, 200);
+static unsigned renderMGridPng(const MGridData& m, uint8_t* outPng, bool et = false) {
+    static uint8_t rgb[kMaxW * kMaxH * 3];
+    const int W = 560, H = 260;
+    drawDarkBg(rgb, W, H);
 
-    const int slotW = plotW / nCyl;
-    const int barW = (nCyl == 4) ? 58 : 42;
-    for (int i = 0; i < nCyl; ++i) {
-        int bx = plotX + i * slotW + (slotW - barW) / 2;
-        double v = d.udsOk ? d.corr[i] : 0.0;
-        double c = v;
-        if (c > 3.0) c = 3.0;
-        if (c < -3.0) c = -3.0;
-        double av = c < 0 ? -c : c;
+    struct Tile { const char* lbl; char val[24]; double pct; uint8_t r, g, b; };
+    Tile t[9];
+    memset(t, 0, sizeof(t));
+    t[0].lbl = et ? "MOOTORI OLI" : "ENGINE OIL";
+    snprintf(t[0].val, 24, "%.0f C", m.oilC);
+    t[0].pct = (m.oilC - 30.0) / 100.0; t[0].r = 235; t[0].g = 52; t[0].b = 46;
 
-        uint8_t r = 46, g = 212, b = 122;
-        if (av >= 2.0)      { r = 238; g = 72;  b = 62; }
-        else if (av >= 1.0) { r = 248; g = 158; b = 38; }
+    t[1].lbl = et ? "TURBO ROHK" : "BOOST";
+    if (m.udsOk) snprintf(t[1].val, 24, "%.2f bar", m.boostBar); else snprintf(t[1].val, 24, "-- bar");
+    t[1].pct = m.udsOk ? m.boostBar / 2.5 : 0.0; t[1].r = 56; t[1].g = 198; t[1].b = 255;
 
-        int bh = (int)((av / 3.0) * (plotH / 2 - 8) + 0.5);
-        if (bh < 3 && av > 0.02) bh = 3;
-        if (c >= 0.0) {
-            drawGradBarV(rgb, W, H, bx, midY - bh, barW, bh, r, g, b);
-        } else {
-            drawGradBarV(rgb, W, H, bx, midY + 2, barW, bh, r, g, b);
-        }
+    t[2].lbl = et ? "JAHUTUS" : "COOLANT";
+    snprintf(t[2].val, 24, "%.0f C", m.coolantC);
+    t[2].pct = (m.coolantC - 30.0) / 90.0; t[2].r = 235; t[2].g = 52; t[2].b = 46;
 
-        snprintf(buf, sizeof(buf), "CYL %d", i + 1);
-        ds_font::drawSmoothCentered(rgb, W, H, bx + barW / 2, plotY + plotH + 8, buf, 12, 185, 200, 220);
-        if (d.udsOk) {
-            snprintf(buf, sizeof(buf), "%+.2f", v);
-            int ty = (c >= 0.0) ? (midY - bh - 19) : (midY + bh + 5);
-            if (ty < plotY + 4) ty = plotY + 4;
-            if (ty > plotY + plotH - 18) ty = plotY + plotH - 18;
-            ds_font::drawSmoothCentered(rgb, W, H, bx + barW / 2, ty, buf, 12, 242, 248, 255);
-        }
+    t[3].lbl = et ? "ZF 8HP KAST" : "ZF 8HP OIL";
+    if (m.udsOk && m.egsOilC > 1.0) snprintf(t[3].val, 24, "%.0f C %s", m.egsOilC, m.egsGear[0] && m.egsGear[0] != '-' ? m.egsGear : "");
+    else if (m.egsGear[0] && m.egsGear[0] != '-') snprintf(t[3].val, 24, "%s", m.egsGear);
+    else snprintf(t[3].val, 24, "-- C");
+    t[3].pct = m.udsOk ? (m.egsOilC - 20.0) / 100.0 : 0.0; t[3].r = 250; t[3].g = 158; t[3].b = 38;
+
+    t[4].lbl = et ? "KUTUSELATT" : "RAIL PRESSURE";
+    if (m.udsOk) snprintf(t[4].val, 24, "%.0f bar", m.railBar); else snprintf(t[4].val, 24, "-- bar");
+    t[4].pct = m.udsOk ? m.railBar / 1800.0 : 0.0; t[4].r = 235; t[4].g = 52; t[4].b = 46;
+
+    t[5].lbl = et ? "HETKEKULU" : "CONSUMPTION";
+    snprintf(t[5].val, 24, "%.1f L/100", m.liveL100);
+    t[5].pct = m.liveL100 / 20.0; t[5].r = 235; t[5].g = 52; t[5].b = 46;
+
+    t[6].lbl = m.regenActive ? (et ? "DPF REGEN!" : "DPF REGEN!") : (et ? "DPF TAHM" : "DPF SOOT");
+    if (m.udsOk) snprintf(t[6].val, 24, "%.1f g", m.sootG); else snprintf(t[6].val, 24, "-- g");
+    t[6].pct = m.udsOk ? m.sootG / 45.0 : 0.0; t[6].r = m.regenActive ? 255 : 235; t[6].g = m.regenActive ? 140 : 52; t[6].b = 46;
+
+    t[7].lbl = et ? "DPF TEMP" : "DPF TEMP";
+    if (m.udsOk) snprintf(t[7].val, 24, "%.0f C", m.dpfTempC); else snprintf(t[7].val, 24, "-- C");
+    t[7].pct = m.udsOk ? (m.dpfTempC - 100.0) / 600.0 : 0.0; t[7].r = 250; t[7].g = 148; t[7].b = 38;
+
+    t[8].lbl = et ? "AKU LAETUS" : "BATTERY";
+    if (m.battOk) snprintf(t[8].val, 24, "%.0f%% %.1fV", m.battSocPct, m.battV);
+    else if (m.udsOk) snprintf(t[8].val, 24, "%.1f V", m.battV);
+    else snprintf(t[8].val, 24, "--");
+    t[8].pct = m.battOk ? m.battSocPct / 100.0 : (m.udsOk ? (m.battV - 11.5) / 3.2 : 0.0);
+    t[8].r = 52; t[8].g = 224; t[8].b = 138;
+
+    const int cw = 174, ch = 74, gx = 9, gy = 9, ox = 10, oy = 10;
+    for (int i = 0; i < 9; ++i) {
+        int col = i % 3, row = i / 3;
+        int x = ox + col * (cw + gx), y = oy + row * (ch + gy);
+        drawCard(rgb, W, H, x, y, cw, ch, 54, 62, 76);
+        drawMStripeCorner(rgb, W, H, x, y, cw, 224, 34, 46);
+        ds_font::drawSmoothText(rgb, W, H, x + 10, y + 8, t[i].lbl, 10, 152, 164, 182);
+        ds_font::drawSmoothText(rgb, W, H, x + 10, y + 28, t[i].val, 18, 248, 250, 255);
+        fillRect(rgb, W, H, x + 10, y + ch - 11, cw - 20, 4, 30, 36, 48);
+        double p = t[i].pct; if (p < 0.0) p = 0.0; if (p > 1.0) p = 1.0;
+        int fw = (int)(p * (cw - 20) + 0.5);
+        if (fw > 0) fillRect(rgb, W, H, x + 10, y + ch - 11, fw, 4, t[i].r, t[i].g, t[i].b);
     }
 
     return encodeRgbPng(rgb, W, H, outPng);
@@ -1163,13 +1371,13 @@ static unsigned renderFullscreenCockpitPng(const FullscreenMeta& m, uint8_t* out
     fillRect(rgb, W, H, 320, 0, 320, 3, 24, 62, 168);
     fillRect(rgb, W, H, 640, 0, 320, 3, 224, 34, 46);
 
-    /* Slim top tab bar (7 pages, y=6..30) */
-    static const char* kTabsEn[7] = {"X-RAY", "SPORT", "FUEL", "ENGINE", "PERF", "INJ", "BATT"};
-    static const char* kTabsEt[7] = {"RONTG", "SPORT", "KUTUS", "MOOTOR", "0-100", "PIHUST", "AKU"};
+    /* Slim top tab bar (8 pages, y=6..30) */
+    static const char* kTabsEn[8] = {"X-RAY", "GAUGES", "FUEL", "DPF", "0-100", "INJ", "BATT", "M-GRID"};
+    static const char* kTabsEt[8] = {"RONTG", "KELLAD", "KUTUS", "DPF", "0-100", "PIHUST", "AKU", "M-GRID"};
     int tx = 8;
-    for (int i = 0; i < 7; ++i) {
+    for (int i = 0; i < 8; ++i) {
         const char* lbl = et ? kTabsEt[i] : kTabsEn[i];
-        int tw = 86;
+        int tw = 76;
         bool act = (i == m.fsPage);
         if (act) {
             drawBox(rgb, W, H, tx, 6, tw, 24, 175, 62, 12, 255, 138, 44);
@@ -1178,7 +1386,7 @@ static unsigned renderFullscreenCockpitPng(const FullscreenMeta& m, uint8_t* out
             drawBox(rgb, W, H, tx, 6, tw, 24, 20, 25, 34, 52, 64, 82);
             ds_font::drawSmoothCentered(rgb, W, H, tx + tw / 2, 11, lbl, 12, 155, 170, 190);
         }
-        tx += tw + 6;
+        tx += tw + 5;
     }
 
     /* Top-right Live Speed + Gear + Poll Rate pill */
