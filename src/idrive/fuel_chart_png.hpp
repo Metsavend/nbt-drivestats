@@ -398,56 +398,90 @@ static void drawGradBarH(uint8_t* rgb, int W, int H, int x, int y, int w, int h,
     }
 }
 
-/* 1. HD BMW-style 15-bar vertical Fuel History PNG (560x220) */
+/* 1. HD BMW ID6/ID7 15-bar Fuel Consumption History PNG (560x260, 1 km & 10 km) */
 static unsigned renderFuelChartPng(const double bars[15], bool is10km, uint8_t* outPng) {
     static uint8_t rgb[kMaxW * kMaxH * 3];
-    const int W = 560, H = 220;
+    const int W = 560, H = 260;
     drawDarkBg(rgb, W, H);
+    fillRect(rgb, W, H, 2, 2, 185, 3, 42, 158, 228);
+    fillRect(rgb, W, H, 187, 2, 185, 3, 24, 56, 150);
+    fillRect(rgb, W, H, 372, 2, 186, 3, 224, 42, 42);
 
-    const int plotX = 48, plotY = 24, plotW = W - plotX - 16, plotH = 162;
+    double sum = 0.0, vmin = 999.0, vmax = 0.0;
+    int cnt = 0;
+    for (int i = 0; i < 15; ++i) {
+        if (bars[i] >= 0.0) {
+            sum += bars[i];
+            if (bars[i] < vmin) vmin = bars[i];
+            if (bars[i] > vmax) vmax = bars[i];
+            ++cnt;
+        }
+    }
+    double avg = cnt > 0 ? (sum / (double)cnt) : -1.0;
+
+    char buf[48];
+
+    /* Top Header Row: Title + 1km/10km Pill (left) + AVG / MIN / MAX stat cards (right) */
+    drawCard(rgb, W, H, 10, 10, 198, 44, 52, 64, 82);
+    drawMStripeCorner(rgb, W, H, 10, 10, 198, 224, 34, 46);
+    ds_font::drawSmoothText(rgb, W, H, 20, 16, "FUEL HISTORY", 10, 150, 166, 188);
+    drawBox(rgb, W, H, 20, 31, 68, 17, is10km ? 24 : 22, is10km ? 76 : 92, is10km ? 128 : 68,
+            is10km ? 64 : 62, is10km ? 196 : 224, is10km ? 255 : 142);
+    ds_font::drawSmoothCentered(rgb, W, H, 54, 34, is10km ? "10 KM" : "1 KM", 10, 245, 250, 255);
+    ds_font::drawSmoothText(rgb, W, H, 96, 34, "L/100km", 11, 185, 200, 220);
+
+    // AVG tile
+    drawCard(rgb, W, H, 216, 10, 106, 44, 46, 58, 76);
+    ds_font::drawSmoothText(rgb, W, H, 224, 15, "AVG", 10, 145, 162, 184);
+    if (avg >= 0.0) snprintf(buf, sizeof(buf), "%.1f L", avg); else snprintf(buf, sizeof(buf), "--.-");
+    ds_font::drawSmoothText(rgb, W, H, 224, 29, buf, 16, 86, 214, 255);
+
+    // MIN tile
+    drawCard(rgb, W, H, 330, 10, 106, 44, 46, 58, 76);
+    ds_font::drawSmoothText(rgb, W, H, 338, 15, "MIN", 10, 145, 162, 184);
+    if (cnt > 0) snprintf(buf, sizeof(buf), "%.1f L", vmin); else snprintf(buf, sizeof(buf), "--.-");
+    ds_font::drawSmoothText(rgb, W, H, 338, 29, buf, 16, 56, 224, 138);
+
+    // MAX tile
+    drawCard(rgb, W, H, 444, 10, 106, 44, 46, 58, 76);
+    ds_font::drawSmoothText(rgb, W, H, 452, 15, "MAX", 10, 145, 162, 184);
+    if (cnt > 0) snprintf(buf, sizeof(buf), "%.1f L", vmax); else snprintf(buf, sizeof(buf), "--.-");
+    ds_font::drawSmoothText(rgb, W, H, 452, 29, buf, 16, 250, 168, 48);
+
+    /* Main Chart Card */
+    drawCard(rgb, W, H, 10, 62, 540, 188, 46, 58, 76);
+    const int plotX = 46, plotY = 74, plotW = 492, plotH = 148;
     const int baseY = plotY + plotH;
     const double maxL = 15.0;
 
-    drawCard(rgb, W, H, plotX - 4, plotY - 4, plotW + 8, plotH + 8, 44, 54, 68);
+    drawBox(rgb, W, H, plotX, plotY, plotW, plotH, 12, 16, 22, 38, 48, 64);
 
     for (int lv = 0; lv <= 15; lv += 5) {
         int gy = baseY - (int)((double)lv / maxL * plotH + 0.5);
-        fillRect(rgb, W, H, plotX, gy, plotW, 1, lv == 0 ? 110 : 36, lv == 0 ? 122 : 44, lv == 0 ? 140 : 56);
+        fillRect(rgb, W, H, plotX + 1, gy, plotW - 2, 1, lv == 0 ? 86 : 30, lv == 0 ? 98 : 38, lv == 0 ? 118 : 52);
         char lbl[8];
         snprintf(lbl, sizeof(lbl), "%2d", lv);
-        ds_font::drawSmoothText(rgb, W, H, 14, gy - 7, lbl, 12, 165, 180, 200);
+        ds_font::drawSmoothText(rgb, W, H, 18, gy - 6, lbl, 11, 150, 166, 188);
     }
-
-    double sum = 0.0;
-    int cnt = 0;
-    for (int i = 0; i < 15; ++i) if (bars[i] >= 0.0) { sum += bars[i]; ++cnt; }
-    double avg = cnt > 0 ? (sum / (double)cnt) : -1.0;
-
-    if (avg > 0.0) {
-        char ab[32];
-        snprintf(ab, sizeof(ab), "AVG %.1f L/100km", avg);
-        ds_font::drawSmoothText(rgb, W, H, 420, 4, ab, 12, 95, 225, 255);
-    }
-    ds_font::drawSmoothText(rgb, W, H, 14, 4, is10km ? "L/100km (10 km)" : "L/100km (1 km)", 12, 180, 195, 215);
 
     const int slotW = plotW / 15;
     const int barW = slotW - 8;
     for (int col = 0; col < 15; ++col) {
         int idx = 14 - col;
         double v = bars[idx];
-        int bx = plotX + col * slotW + 4;
-        fillRect(rgb, W, H, bx, plotY + 2, barW, plotH - 2, 22, 27, 36);
+        int bx = plotX + 4 + col * slotW + 2;
+        fillRect(rgb, W, H, bx, plotY + 2, barW, plotH - 3, 20, 25, 34);
 
         if (v >= 0.0) {
             double clamped = v > maxL ? maxL : v;
-            int bh = (int)(clamped / maxL * plotH + 0.5);
-            if (bh < 3 && v > 0.05) bh = 3;
+            int bh = (int)(clamped / maxL * (plotH - 4) + 0.5);
+            if (bh < 4 && v > 0.05) bh = 4;
             int by = baseY - bh;
 
             uint8_t r, g, b;
-            if (v < 6.5)       { r = 46;  g = 212; b = 122; }
-            else if (v < 8.5)  { r = 248; g = 152; b = 38;  }
-            else               { r = 238; g = 72;  b = 62;  }
+            if (v < 6.5)       { r = 46;  g = 220; b = 132; }
+            else if (v < 8.5)  { r = 250; g = 162; b = 42;  }
+            else               { r = 240; g = 68;  b = 58;  }
 
             drawGradBarV(rgb, W, H, bx, by, barW, bh, r, g, b);
 
@@ -456,24 +490,25 @@ static unsigned renderFuelChartPng(const double bars[15], bool is10km, uint8_t* 
             int textH = (int)strlen(vl) * 8;
             int tx = bx + (barW - 10) / 2;
             if (by - plotY >= textH + 6) {
-                drawTextVert(rgb, W, H, tx, by - 5, vl, 2, 235, 242, 250);
+                drawTextVert(rgb, W, H, tx, by - 5, vl, 2, 232, 240, 250);
             } else {
-                drawTextVert(rgb, W, H, tx, by + textH + 4, vl, 2, 14, 16, 20);
+                drawTextVert(rgb, W, H, tx, by + textH + 4, vl, 2, 12, 14, 18);
             }
         }
 
         if (col == 0 || col == 7 || col == 14) {
             int dist = (idx + 1) * (is10km ? 10 : 1);
             char xl[12];
-            snprintf(xl, sizeof(xl), "-%dkm", dist);
-            ds_font::drawSmoothCentered(rgb, W, H, bx + barW / 2, baseY + 6, xl, 12, 175, 190, 210);
+            if (col == 14) snprintf(xl, sizeof(xl), "Now");
+            else snprintf(xl, sizeof(xl), "-%dkm", dist);
+            ds_font::drawSmoothCentered(rgb, W, H, bx + barW / 2, baseY + 6, xl, 11, 165, 180, 200);
         }
     }
 
     if (avg > 0.0 && avg <= maxL) {
-        int ay = baseY - (int)(avg / maxL * plotH + 0.5);
-        for (int x = plotX; x < plotX + plotW; x += 10)
-            fillRect(rgb, W, H, x, ay, 6, 2, 95, 225, 255);
+        int ay = baseY - (int)(avg / maxL * (plotH - 4) + 0.5);
+        for (int x = plotX + 2; x < plotX + plotW - 2; x += 10)
+            fillRect(rgb, W, H, x, ay, 6, 2, 86, 214, 255);
     }
 
     return encodeRgbPng(rgb, W, H, outPng);
