@@ -54,6 +54,11 @@ static int udsClearDtcs(int s, uint8_t ecu, int ms) {
     return hsfz_clear_dtcs(s, ecu, ms);
 }
 
+static int udsStartRoutine(int s, uint8_t ecu, uint16_t rid, int ms) {
+    if (s < 0) { usleep(80000); return g_mostUds.startRoutine(ecu, rid, ms); }
+    return hsfz_start_routine(s, ecu, rid, ms);
+}
+
 static void onSig(int) { g_stop = 1; }
 
 static long long nowMs() {
@@ -263,6 +268,9 @@ static void runDidProbe(UdsData& u) {
         {0x00, 0x4020}, {0x00, 0x4021}, {0x00, 0x4022}, {0x00, 0x4023}, {0x00, 0x4024}, {0x00, 0xD100}, {0x00, 0xD101},
         {0x40, 0x4020}, {0x40, 0x4021}, {0x40, 0x4022}, {0x40, 0x4023}, {0x40, 0xD100}, {0x40, 0xD101},
         {0x12, 0x4207}, {0x12, 0x4208}, {0x12, 0x4209}, {0x12, 0x420A}, {0x12, 0x420B}, {0x12, 0x420C},
+        /* MEVD172 petrol (N20/N55/S55) & DDE7 list DIDs (ref: Kamil Bugla / myNBT-iD4-Apps, GPL-3.0) */
+        {0x12, 0x4300}, {0x12, 0x4402}, {0x12, 0x4807}, {0x12, 0x4AB1}, {0x12, 0x580F},
+        {0x12, 0x4841}, {0x12, 0x4CF0},
         {0x12, 0x4301}, {0x12, 0x4302}, {0x12, 0x4303}, {0x12, 0x4304}, {0x12, 0x4305}, {0x12, 0x4306},
         {0x12, 0x4403}, {0x12, 0x4404}, {0x12, 0x4405}, {0x12, 0x4406},
         {0x12, 0x4600}, {0x12, 0x4601}, {0x12, 0x4602}, {0x12, 0x4603}, {0x12, 0x4604}, {0x12, 0x4605},
@@ -273,7 +281,7 @@ static void runDidProbe(UdsData& u) {
         /* EGS 0x18 (ZF 8HP ATF oil temp & live status) */
         {0x18, 0x2000}, {0x18, 0x2004}, {0x18, 0x2005}, {0x18, 0x2006}, {0x18, 0x2007}, {0x18, 0x2008},
         {0x18, 0x2010}, {0x18, 0x2015}, {0x18, 0x201A}, {0x18, 0x4003}, {0x18, 0x4004}, {0x18, 0x4005},
-        {0x18, 0xD000}, {0x18, 0xD006}, {0x18, 0xD007}, {0x18, 0xD010},
+        {0x18, 0xD000}, {0x18, 0xD006}, {0x18, 0xD007}, {0x18, 0xD010}, {0x18, 0xDA12},
         /* JBBF 0x00 / ZGW 0x10 / CAS 0x40 (Battery IBS SoC / Current) */
         {0x00, 0x4002}, {0x00, 0x4003}, {0x00, 0x4004}, {0x00, 0x4005}, {0x00, 0xD002}, {0x00, 0xD003},
         {0x10, 0x4000}, {0x10, 0x4001}, {0x10, 0xD000}, {0x10, 0xD001},
@@ -334,7 +342,20 @@ static void pollUds(UdsData& u, bool includeSlow) {
     /* === FAST LIVE TIER: Boost, Rail, ZF 8HP Gear (+ BattV & Lockup when >= 1s or slow cycle) === */
     const bool turboFast = (g_fastPollMs <= 500) && !includeSlow;
     n = udsReadObdPid(s, HSFZ_ECU_DDE, 0x0B, b, sizeof(b), turboFast ? 180 : 350);
-    if (n >= 1) { u.boostBar = ((double)b[0] - (double)baroKpa) * 0.01; any = true; }
+    if (n >= 1) {
+        u.boostBar = ((double)b[0] - (double)baroKpa) * 0.01;
+        any = true;
+    } else {
+        /* Petrol BMW (MEVD172: N20/N55/S55) fallback DID 0x4205 (raw * 0.078125 hPa; ref: myNBT-iD4-Apps) */
+        n = udsReadDid(s, HSFZ_ECU_DDE, 0x4205, b, sizeof(b), turboFast ? 180 : 350);
+        if (n >= 2) {
+            double hpa = (double)(((unsigned)b[0] << 8) | b[1]) * 0.078125;
+            if (hpa >= 200.0 && hpa <= 4500.0) {
+                u.boostBar = (hpa - (double)baroKpa * 10.0) * 0.001;
+                any = true;
+            }
+        }
+    }
     n = udsReadObdPid(s, HSFZ_ECU_DDE, 0x23, b, sizeof(b), turboFast ? 180 : 350);
     if (n >= 2) { u.railBar = (((unsigned)b[0] << 8) | b[1]) * 0.1; any = true; }
     if (!turboFast) {
@@ -377,7 +398,17 @@ static void pollUds(UdsData& u, bool includeSlow) {
 
     /* === SLOW 10s DIAGNOSTICS TIER: Baro, DPF, Temps, EGS Oil, Injectors, IBS === */
     n = udsReadObdPid(s, HSFZ_ECU_DDE, 0x33, b, sizeof(b), 500);
-    if (n >= 1 && b[0] >= 70 && b[0] <= 115) { baroKpa = (int)b[0]; any = true; }
+    if (n >= 1 && b[0] >= 70 && b[0] <= 115) {
+        baroKpa = (int)b[0];
+        any = true;
+    } else {
+        /* Petrol BMW (MEVD172) fallback ambient pressure DID 0x4201 (raw * 0.0390625 hPa; ref: myNBT-iD4-Apps) */
+        n = udsReadDid(s, HSFZ_ECU_DDE, 0x4201, b, sizeof(b), 500);
+        if (n >= 2) {
+            double kpa = (double)(((unsigned)b[0] << 8) | b[1]) * 0.00390625;
+            if (kpa >= 50.0 && kpa <= 115.0) { baroKpa = (int)(kpa + 0.5); any = true; }
+        }
+    }
     n = udsReadObdPid(s, HSFZ_ECU_DDE, 0x3C, b, sizeof(b), 500);
     if (n >= 2) { u.dpfTempC = (((unsigned)b[0] << 8) | b[1]) * 0.1 - 40.0; any = true; }
     n = udsReadObdPid(s, HSFZ_ECU_DDE, 0x0F, b, sizeof(b), 500);
@@ -458,6 +489,7 @@ static void pollUds(UdsData& u, bool includeSlow) {
 static const char* const kFaultsFile = "/fs/ram3/nbt-ds-faults.txt";
 static const char* const kFaultsTmp  = "/fs/ram3/nbt-ds-faults.tmp";
 static const char* const kClearFile  = "/fs/ram3/nbt-ds-clear.txt";
+static const char* const kRegenFile  = "/fs/ram3/nbt-ds-regen.txt";
 
 struct EcuFaultRec {
     unsigned char addr;
@@ -645,6 +677,61 @@ static void writeClearStatus(const char* status, const char* msg) {
     fprintf(f, "%s %s\n", status, msg);
     fclose(f);
     chmod(kClearFile, 0644);
+}
+
+static void writeRegenStatus(const char* status, const char* msg) {
+    FILE* f = fopen(kRegenFile, "w");
+    if (!f) return;
+    fprintf(f, "%s %s\n", status, msg);
+    fclose(f);
+    chmod(kRegenFile, 0644);
+}
+
+static void dpfRegenCmd(UdsData& u) {
+    char err[64];
+    bool useMost = g_mostUds.ready();
+    int s = -1;
+    if (!useMost) {
+        if (u.zgwIp[0]) s = hsfz_connect(u.zgwIp, HSFZ_PORT, 800, err, sizeof(err));
+        if (s < 0) {
+            char disc[32] = "";
+            if (hsfz_discover_zgw(disc, sizeof(disc), 600)) {
+                s = hsfz_connect(disc, HSFZ_PORT, 800, err, sizeof(err));
+                if (s >= 0) snprintf(u.zgwIp, sizeof(u.zgwIp), "%s", disc);
+            }
+        }
+        if (s < 0) {
+            writeRegenStatus("ERR", "No diagnostic connection (ZGW/MOST unreachable).");
+            return;
+        }
+    }
+    /* Known Bosch DDE7/DDE8 F-series Request DPF Regeneration Routine IDs (UDS 0x31 01) */
+    static const uint16_t kRids[] = { 0xAB91, 0xF001, 0x0206 };
+    char detail[160] = "";
+    bool ok = false;
+    uint16_t okRid = 0;
+    for (size_t i = 0; i < sizeof(kRids) / sizeof(kRids[0]); ++i) {
+        int rc = udsStartRoutine(s, HSFZ_ECU_DDE, kRids[i], 1500);
+        if (rc == 0) {
+            ok = true;
+            okRid = kRids[i];
+            break;
+        }
+        char item[32];
+        if (rc < -1) snprintf(item, sizeof(item), " %04X:NRC%02X", (unsigned)kRids[i], (unsigned)(-rc));
+        else snprintf(item, sizeof(item), " %04X:TO", (unsigned)kRids[i]);
+        if (strlen(detail) + strlen(item) + 1 < sizeof(detail)) strcat(detail, item);
+    }
+    if (s >= 0) close(s);
+    if (ok) {
+        char msg[160];
+        snprintf(msg, sizeof(msg), "DPF regeneration requested (DDE 0x%04X)! Drive steadily (>60 km/h, coolant >75C, fuel >10L).", (unsigned)okRid);
+        writeRegenStatus("OK", msg);
+    } else {
+        char msg[192];
+        snprintf(msg, sizeof(msg), "DDE did not accept regen request:%s", detail);
+        writeRegenStatus("ERR", msg);
+    }
 }
 
 static void clearDtcsCmd(UdsData& u, const CdsData& cds, const char* arg) {
@@ -935,6 +1022,9 @@ int main() {
                 const char* arg = cmd + 9;
                 while (*arg == ' ') ++arg;
                 clearDtcsCmd(uds, cds, arg);
+            }
+            else if (strncmp(cmd, "dpf_regen", 9) == 0) {
+                dpfRegenCmd(uds);
             }
             else if (strncmp(cmd, "poll", 4) == 0) {
                 if (!uds.probeDone) runDidProbe(uds);

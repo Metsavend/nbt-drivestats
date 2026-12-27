@@ -177,6 +177,17 @@ public:
         return -1;
     }
 
+    int startRoutine(uint8_t ecu, uint16_t rid, int timeoutMs = 1500) {
+        uint8_t ext[2] = { 0x10, 0x03 };
+        uint8_t req[4] = { 0x31, 0x01, (uint8_t)(rid >> 8), (uint8_t)(rid & 0xFF) };
+        uint8_t rsp[32];
+        (void)txrx(ecu, ext, 2, rsp, sizeof(rsp), 250);
+        int n = txrx(ecu, req, 4, rsp, sizeof(rsp), timeoutMs);
+        if (n >= 4 && rsp[0] == 0x71 && rsp[1] == 0x01 && rsp[2] == req[2] && rsp[3] == req[3]) return 0;
+        if (n >= 3 && rsp[0] == 0x7F && rsp[1] == 0x31) return -(int)rsp[2];
+        return -1;
+    }
+
 private:
     enum { kFBlock = 0x06, kInst = 0xF0, kFkt = 0x050 };
 

@@ -413,4 +413,17 @@ static int hsfz_clear_dtcs(int s, unsigned char ecu, int timeout_ms)
     return -1;
 }
 
+static int hsfz_start_routine(int s, unsigned char ecu, unsigned short rid, int timeout_ms)
+{
+    unsigned char ext[2] = { 0x10, 0x03 };
+    unsigned char req[4] = { 0x31, 0x01, (unsigned char)(rid >> 8), (unsigned char)(rid & 0xFF) };
+    unsigned char resp[32];
+    int n;
+    (void)hsfz_uds_request(s, ecu, ext, 2, resp, sizeof(resp), 250);
+    n = hsfz_uds_request(s, ecu, req, 4, resp, sizeof(resp), timeout_ms);
+    if (n >= 4 && resp[0] == 0x71 && resp[1] == 0x01 && resp[2] == req[2] && resp[3] == req[3]) return 0;
+    if (n >= 3 && resp[0] == 0x7F && resp[1] == 0x31) return -(int)resp[2];
+    return -1;
+}
+
 #endif
