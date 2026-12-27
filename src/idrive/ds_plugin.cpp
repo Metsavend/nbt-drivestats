@@ -8,6 +8,7 @@
  */
 #include "nbt_image_abi.hpp"
 #include "fuel_chart_png.hpp"
+#include "ds_speedlock.hpp"
 #include <fcntl.h>
 #include <new>
 #include <signal.h>
@@ -1075,6 +1076,7 @@ static void* createApp(void* disp, const char* name, const void* b1, const void*
     g_cdsSubscribed = false;
     g_provenMarked = false;
 
+    ds_speedlock::install();
     bmw::BasicString<char> appName(name ? name : "NbtDriveStats");
     g_app = new (std::nothrow) bmw::PluginApp(
         *reinterpret_cast<bmw::IDispatcher*>(disp),
@@ -1154,6 +1156,7 @@ static void* createApp(void* disp, const char* name, const void* b1, const void*
 }
 
 static void destroyApp(void* app) {
+    ds_speedlock::uninstall();
     if (app && app == g_app) {
         g_app->stop();
         delete g_app;
