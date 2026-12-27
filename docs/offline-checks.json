@@ -16,6 +16,7 @@
     "DS_D70_OK": true,
     "DS_DPF_TIME_OK": true,
     "DS_PROFILE_REQUESTS_OK": true,
+    "DS_BOOST_OK": true,
     "DS_CLEAR_UI_OK": true,
     "ERROR: No HSFZ gateway reachable.": true,
     "source_backup_profile_unchanged": true,
@@ -28,10 +29,28 @@
   "DPF_clock_60_seconds": {
     "pressure": 120,
     "temperature": 30,
-    "boost": 60,
+    "excluded_requests": 0,
     "timing_errors": 0
   },
-  "difference_from_R4_excluding_archive_metadata": [
-    "installer/payload/slot/libNbtDriveStatsMain.so"
-  ]
+  "difference_from_R5_excluding_archive_metadata": [
+    "installer/payload/slot/libNbtDriveStatsMain.so",
+    "installer/payload/slot/nbt_drivestats_svc"
+  ],
+  "simulated_group_times": [
+    "DPF_SLOW ms=221 pressure=120 temp=30 gear=40 box=20 excluded_requests=0",
+    "DPF_SLOW ms=240 pressure=120 temp=30 gear=40 box=20 excluded_requests=0",
+    "DPF_SLOW ms=300 pressure=108 temp=27 gear=35 box=18 excluded_requests=0",
+    "DPF_SLOW ms=450 pressure=85 temp=22 gear=28 box=14 excluded_requests=0"
+  ],
+  "simulated_boost_60s": [
+    "BOOST_60S view=2 per_exchange=60 requests=300 setups=54 max_gap_ms=200",
+    "BOOST_60S view=3 per_exchange=60 requests=300 setups=126 max_gap_ms=200",
+    "BOOST_60S view=4 per_exchange=60 requests=300 setups=54 max_gap_ms=200",
+    "BOOST_60S view=3 per_exchange=80 requests=272 setups=114 max_gap_ms=250"
+  ],
+  "view_codes": {
+    "2": "Gauges",
+    "3": "M-Grid",
+    "4": "Trace"
+  }
 }

@@ -117,7 +117,7 @@ def run_test(test, db):
         body=svc[svc.index("static bool pollDpfView("):svc.index("static void pollUds(")]
         fixture=(ROOT/"tests/dpf_timing_qnx.hpp").read_text(encoding="utf-8")
         (TEST/"dpf_timing.hpp").write_text(fixture.replace("// INSERT_DPF_POLL",body),encoding="utf-8")
-        body=svc[svc.index("struct UdsData {"):svc.index("static bool dpfPageLive(")]
+        body=svc[svc.index("struct UdsData {"):svc.index("static ds_dpf::View pageRequest(")]
         fixture=(ROOT/"tests/powertrain_requests_qnx.hpp").read_text(encoding="utf-8")
         (TEST/"profile_worker.hpp").write_text(fixture.replace("// INSERT_PROFILE_WORKER",body),encoding="utf-8")
         source = TEST / "ds_smoke.cpp"
@@ -129,6 +129,7 @@ def run_test(test, db):
                      "--expect", "DS_D70_OK",
                      "--expect", "DS_DPF_TIME_OK",
                      "--expect", "DS_PROFILE_REQUESTS_OK",
+                     "--expect", "DS_BOOST_OK",
                      "--expect", "DS_CLEAR_UI_OK",
                      "--expect", "ERROR: No HSFZ gateway reachable."])
     else:

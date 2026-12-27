@@ -1,4 +1,6 @@
-# DriveStats R5 installation
+# DriveStats R5.2 installation
+
+The separate R5.2 update archive contains only the two runtime files changed since R5 and R5.1. Keep the main plugin and the service together. The full installation procedure below uses the complete package for a new head unit.
 
 Use this folder on the PC. Keep nbt_drivestats_installer.py, requirements.txt and the entire payload folder together after extraction. The payload includes the plugin, loader, service, all menu resources, startup files, legacy probe and the full bmw-dtc.bin fault dictionary.
 

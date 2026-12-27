@@ -1,4 +1,6 @@
-# DriveStats R5 for original BMW NBT
+# DriveStats R5.2 for original BMW NBT
+
+R5.2 removes boost, rail pressure and battery readings from the diesel DPF page and its dedicated polling cycle. Gauges, M-Grid and Trace request boost every 200 ms when the controller supports it. A slow reply can delay the next request. The graph counts each timestamped sample once. Engine and transmission identities are kept in memory after the first successful lookup for the life of the service. They are checked again on a new start.
 
 This is the full DriveStats project with the F-series controller profiles and the module-specific BMW fault dictionary. It includes a prebuilt QNX 6.5 x86 payload for a compatible original NBT running iDrive 4. No files from another car, connected PC or external database are required during use.
 
@@ -15,6 +17,16 @@ DriveStats requests the BMW F150 diagnostic index separately from the primary en
 - The diesel screen retains the 500 ms pressure and 2 s exhaust temperature targets. Slower responses can affect real refresh intervals. Petrol profiles use the corresponding engine and cylinder roughness screens. The cylinder display supports 3, 4, 6, 8 and 12 positions where applicable.
 - The battery page can show 12 V voltage, current, charge and temperature plus capacity, previous-day charge and a positive health estimate where available. Some older petrol variants lack a verified current signal. A TCU reading represents the transmission controller's temperature. The oil and controller temperatures are distinct measurements.
 - The binary fault dictionary contains 614 exact controller routes and 122 address fallback groups. It is the same dictionary as R4. An exact module and fault-code match is marked **Exact** in English or **Tapne** in Estonian. Address-only and ambiguous results retain their original handling. No matches were broadened or removed.
+
+## Checking live timing
+
+Test one page at a time with other diagnostic clients disconnected. On compatible controllers DriveStats briefly reuses an existing two-channel measurement list for identical requests on MOST. It resets the list on changes to the requested fields and falls back to fresh setup after a failed repeat. Other diagnostic clients may overwrite the list.
+
+The existing RAM snapshot at `/fs/ram3/nbt-ds-state.txt` includes `dpf_timing` or `boost_timing` while that view is active. Each page change resets these counters. No timing log is saved. The values describe requests by the service and exclude time spent rendering the screen.
+
+- `last_ms`, `avg_ms` and `max_ms` measure the interval from starting the measurement group through receipt of a valid pressure sample, including any list setup.
+- `period_ms` and `avg_period_ms` measure the interval between the starts of successful measurements. Use these after at least two valid replies.
+- `ok` and `miss` count successful measurements and attempted groups that produced no fresh sample. A connection failure before the group starts can extend the period without increasing the miss count.
 
 ## Source and build
 

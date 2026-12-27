@@ -342,6 +342,8 @@ static ds_chart::BatteryDashData g_curBd;
 static ds_chart::DtcDashData g_curDd;
 static ds_chart::WarmupTraceData g_wt;
 static int g_traceTick = 0;
+static long long g_boostStamp=0,g_plottedBoost=0;
+static bool g_waitForSample=false;
 
 static void pushHist(float* arr, int& count, float v) {
     if (count < 60) arr[count++] = v;
@@ -349,6 +351,13 @@ static void pushHist(float* arr, int& count, float v) {
 }
 
 static void recordLiveTraces() {
+    // Count samples, not redraws. A missing measurement still needs
+    // one gap in the trace rather than a copy of the previous point.
+    bool good=(g_curEd.valid & ds_valid::BOOST)!=0;
+    g_waitForSample=g_boostStamp>0 && g_boostStamp==g_plottedBoost &&
+                    good==((g_wt.valid & ds_valid::BOOST)!=0);
+    if (g_waitForSample) return;
+    g_plottedBoost=g_boostStamp;
     ++g_traceTick;
     float spd = (float)(g_cds.speed > 0.1 ? g_cds.speed : g_curPd.speedKmh);
     pushHist(g_curPd.speedTrace, g_curPd.traceCount, spd);
@@ -392,16 +401,17 @@ static const unsigned kFsState = 95u;
 /* A short RAM-only lease lets the service notice tab switches without
  * competing with scan, rate or reset commands. Expire if HMI goes away. */
 static long long g_dpfStamp=0;
-static bool updateDpfFocus(long long now) {
-    bool visible=ds_dpf::visible(g_activePage,g_fsPage);
-    if (visible && (!g_dpfStamp || now-g_dpfStamp>=1000)) {
-        char stamp[32]; snprintf(stamp,sizeof(stamp),"%lld\n",now);
-        if (ds_clear::publish(ds_dpf::kPage,stamp)) g_dpfStamp=now;
-    } else if (!visible && g_dpfStamp) {
+static ds_dpf::View g_lastView=ds_dpf::NORMAL;
+static ds_dpf::View updateDpfFocus(long long now) {
+    const ds_dpf::View view=ds_dpf::focus(g_activePage,g_fsPage);
+    if (view!=ds_dpf::NORMAL && (view!=g_lastView || !g_dpfStamp || now-g_dpfStamp>=1000)) {
+        char stamp[48]; snprintf(stamp,sizeof(stamp),"%lld %d\n",now,(int)view);
+        if (ds_clear::publish(ds_dpf::kPage,stamp)) { g_dpfStamp=now; g_lastView=view; }
+    } else if (view==ds_dpf::NORMAL && g_dpfStamp) {
         unlink(ds_dpf::kPage);
-        g_dpfStamp=0;
+        g_dpfStamp=0; g_lastView=ds_dpf::NORMAL;
     }
-    return visible;
+    return view;
 }
 
 static void loadRate() {
@@ -659,6 +669,7 @@ static void parseTelemetrySnapshot() {
         strcmp(d.engineName, g_curEd.engineName) || strcmp(d.gearboxName, g_curEd.gearboxName)) {
         memset(&g_wt, 0, sizeof(g_wt));
         g_traceTick = 0;
+        g_plottedBoost=0;
     }
     g_curEd = d;
     parseInjRaw(g_rawInj, g_curId);
@@ -786,14 +797,14 @@ static bool sendFullscreenImage(bool force) {
              innerSlot == 9 ? g_traceTick : 0);
     if (!force && g_lastRenderedSlot == 95 && strcmp(key, g_lastRenderedKey) == 0) return false;
 
-    /* Render inner 560x260/220 card first to populate ds_chart::g_lastCardRgb */
+    /* Cache just the RGB card. Encode only the final fullscreen image. */
     switch (innerSlot) {
-    case 0: ds_chart::renderFuelChartPng(g_curBars, g_interval10, g_pngBuf); break;
-    case 1: ds_chart::renderEngineDpfPng(g_curEd, g_pngBuf, g_langEt); break;
-    case 2: ds_chart::renderPerfTimerPng(g_curPd, g_pngBuf, g_langEt); break;
-    case 3: ds_chart::renderSportTurboPng(g_curSd, g_pngBuf, g_langEt); break;
-    case 4: ds_chart::renderInjectorsPng(g_curId, g_pngBuf, g_langEt); break;
-    case 5: ds_chart::renderBatteryIbsPng(g_curBd, g_pngBuf, g_langEt); break;
+    case 0: ds_chart::renderFuelChartPng(g_curBars, g_interval10, NULL); break;
+    case 1: ds_chart::renderEngineDpfPng(g_curEd, NULL, g_langEt); break;
+    case 2: ds_chart::renderPerfTimerPng(g_curPd, NULL, g_langEt); break;
+    case 3: ds_chart::renderSportTurboPng(g_curSd, NULL, g_langEt); break;
+    case 4: ds_chart::renderInjectorsPng(g_curId, NULL, g_langEt); break;
+    case 5: ds_chart::renderBatteryIbsPng(g_curBd, NULL, g_langEt); break;
     case 8: {
         ds_chart::MGridData mg;
         memset(&mg, 0, sizeof(mg));
@@ -807,14 +818,14 @@ static bool sendFullscreenImage(bool force) {
         mg.battV = g_curBd.voltageV;
         mg.regenActive = g_curEd.regenActive; mg.udsOk = g_curEd.udsOk; mg.battOk = g_curBd.udsOk;
         snprintf(mg.egsGear, sizeof(mg.egsGear), "%s", g_curEd.egsGear);
-        ds_chart::renderMGridPng(mg, g_pngBuf, g_langEt);
+        ds_chart::renderMGridPng(mg, NULL, g_langEt);
         break;
     }
-    case 9: ds_chart::renderWarmupTracePng(g_wt, g_pngBuf, g_langEt); break;
+    case 9: ds_chart::renderWarmupTracePng(g_wt, NULL, g_langEt); break;
     default: {
         ds_chart::CarXrayData xd;
         fillXray(xd);
-        ds_chart::renderCarXrayPng(xd, g_pngBuf, g_langEt);
+        ds_chart::renderCarXrayPng(xd, NULL, g_langEt);
         break;
     }
     }
@@ -1009,6 +1020,7 @@ static void refreshModels(bool forceChart = false) {
 
     g_rawEng[0] = g_rawEgs[0] = g_rawProfile[0] = '\0';
     g_rawInj[0] = g_rawSport[0] = g_rawBatt[0] = '\0';
+    g_boostStamp=0;
     FILE* f = fopen(kStateFile, "r");
     if (!f) {
         g_app->updateModel(103, "Drive Stats service starting...");
@@ -1055,9 +1067,12 @@ static void refreshModels(bool forceChart = false) {
                 snprintf(g_rawDtc, sizeof(g_rawDtc), "%s", line + 8);
                 parseDtcRaw(g_rawDtc, g_curDd);
             }
+            else if (strncmp(line, "boost_sample_ms=", 16) == 0) {
+                sscanf(line+16,"%lld",&g_boostStamp);
+            }
             else if (strncmp(line, "poll_ms=", 8) == 0) {
                 int pm = atoi(line + 8);
-                if (pm >= 250 && pm <= 2000) g_pollMs = pm;
+                if (pm >= ds_dpf::BOOST_MS && pm <= 2000) g_pollMs = pm;
             }
         }
         fclose(f);
@@ -1295,12 +1310,14 @@ public:
             if (fd >= 0) close(fd);
         }
         const long long before=nowMs();
-        const bool onDpf=updateDpfFocus(before);
+        const ds_dpf::View view=updateDpfFocus(before);
         refreshModels();
         unsigned nextMs = (g_activePage != 0u) ? (unsigned)kRateMs[g_rateIdx] : 1000u;
-        if (onDpf) {
-            long long remaining=ds_dpf::STEP_MS-(nowMs()-before);
-            nextMs=remaining>50 ? (unsigned)remaining : 50u;
+        if (view!=ds_dpf::NORMAL) {
+            const int period=ds_dpf::fast(view)?ds_dpf::BOOST_MS:ds_dpf::STEP_MS;
+            long long remaining=period-(nowMs()-before);
+            if (ds_dpf::fast(view) && g_waitForSample && before-g_boostStamp<500) remaining=40;
+            nextMs=remaining>30 ? (unsigned)remaining : 30u;
         }
         g_app->post(this, nextMs);
     }

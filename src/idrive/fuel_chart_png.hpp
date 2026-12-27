@@ -2,7 +2,7 @@
  * fuel_chart_png.hpp - Zero-dependency BMW NBT iDrive PNG dashboard renderers:
  *   1. renderFuelChartPng (560x220): Volvo-style 15-bar colored vertical fuel chart
  *   2. renderEngineDpfPng (560x260): BMW-style visual Engine & DPF telemetry card with
- *      DPF measurements, regen badge, and 4 color-coded temperature/pressure tiles.
+ *      DPF pressure, temperature and regeneration, or an engine and gearbox summary.
  */
 #ifndef NBT_DS_FUEL_CHART_PNG_HPP
 #define NBT_DS_FUEL_CHART_PNG_HPP
@@ -150,6 +150,7 @@ static unsigned encodeRgbPng(const uint8_t* rgb, int W, int H, uint8_t* outPng) 
         g_lastCardW = W;
         g_lastCardH = H;
     }
+    if (!outPng) return 0; /* Fullscreen uses the RGB card directly. */
     static const uint8_t kSig[8] = {137, 80, 78, 71, 13, 10, 26, 10};
     size_t pos = 0;
     memcpy(outPng + pos, kSig, 8); pos += 8;
@@ -576,72 +577,117 @@ static void drawPowertrainPanel(uint8_t* rgb, int W, int H, const EngineDashData
     ds_font::drawSmoothCentered(rgb, W, H, 293, 112, buf, 24, 245, 180, 65);
 }
 
-static void drawDpfPanel(uint8_t* rgb, int W, int H, const EngineDashData& d, bool et) {
-    char buf[64], valBuf[32];
-    const unsigned v = d.valid;
-    const bool regenKnown = (v & ds_valid::REGEN) != 0;
-    const bool regenerating = regenKnown && d.regenActive;
-    const bool loadKnown = (v & ds_valid::LOAD) && d.loadPct >= 0.0 && d.loadPct <= 100.0;
-    const bool diffKnown = (v & ds_valid::DIFF) != 0;
+static void blitBilinear(uint8_t* dst, int dstW, int dstH, int dx, int dy, int dw, int dh,
+                         const uint8_t* src, int srcW, int srcH);
 
-    /* Only show a percentage when the ECU supplied a percentage. Soot
-       mass and differential pressure are not a countdown to regeneration. */
-    drawCard(rgb, W, H, 10, 10, 168, 240, 46, 58, 76);
-    const char* status = !regenKnown ? "REGEN --" : regenerating
-        ? (et ? "REGEN AKTIIVNE" : "REGEN ACTIVE")
-        : (et ? "REGEN EI TOIMU" : "REGEN INACTIVE");
-    drawFilledCircleAA(rgb, W, H, 24, 24, 4, regenerating ? 250 : 140,
-                       regenerating ? 166 : 152, regenerating ? 55 : 170);
-    ds_font::drawSmoothText(rgb, W, H, 34, 18, status, 12, 208, 221, 235);
-    if (loadKnown) {
-        snprintf(valBuf, sizeof(valBuf), "%.0f%%", d.loadPct);
-        drawSegmentedArcGauge(rgb, W, H, 94, 103, 60, 46, d.loadPct / 100.0, 2,
-                              valBuf, "", et ? "DPF TASE" : "DPF LOAD", "");
+/* The embedded font is ASCII only. Add the marks for the Estonian labels
+   using the same baseline as its 12 px capital letters. */
+static void drawDpfLabel(uint8_t* rgb, int W, int H, int cx, int y, const char* text,
+                         const char* beforeMark = NULL, bool umlaut = false) {
+    ds_font::drawSmoothCentered(rgb, W, H, cx, y, text, 12, 164, 185, 210);
+    if (!beforeMark) return;
+    const int x = cx - ds_font::measureText(text, 12) / 2 + ds_font::measureText(beforeMark, 12);
+    if (umlaut) {
+        fillRect(rgb, W, H, x + 1, y + 1, 2, 2, 164, 185, 210);
+        fillRect(rgb, W, H, x + 5, y + 1, 2, 2, 164, 185, 210);
     } else {
-        ds_font::drawSmoothCentered(rgb, W, H, 94, 64, et ? "DPF ROHUVAHE" : "DPF PRESSURE DROP", 12, 155, 172, 192);
-        if (diffKnown) snprintf(valBuf, sizeof(valBuf), "%.1f", d.diffHpa);
-        else snprintf(valBuf, sizeof(valBuf), "--");
-        ds_font::drawSmoothCentered(rgb, W, H, 94, 94, valBuf, 24, 105, 225, 255);
-        ds_font::drawSmoothCentered(rgb, W, H, 94, 133, "hPa", 12, 205, 220, 235);
-    }
-    fillRect(rgb, W, H, 23, 181, 142, 1, 46, 58, 76);
-    ds_font::drawSmoothCentered(rgb, W, H, 94, 191,
-        loadKnown ? (et ? "DPF ROHUVAHE" : "DPF PRESSURE DROP") : (et ? "DPF TASE" : "DPF LOAD"),
-        12, 155, 172, 192);
-    if (loadKnown && diffKnown) snprintf(buf, sizeof(buf), "%.1f hPa", d.diffHpa);
-    else if (!loadKnown && (v & ds_valid::SOOT_LOAD)) snprintf(buf, sizeof(buf), "%.1f g", d.sootLoadG);
-    else snprintf(buf, sizeof(buf), "--");
-    ds_font::drawSmoothCentered(rgb, W, H, 94, 212, buf, 18, 225, 234, 246);
-
-    /* Each of the four readings may be absent independently. */
-    drawCard(rgb, W, H, 186, 10, 214, 144, 46, 58, 76);
-    fillRect(rgb, W, H, 196, 81, 194, 1, 38, 48, 64);
-    fillRect(rgb, W, H, 292, 20, 1, 124, 38, 48, 64);
-    const char* labels[4] = { et ? "TAHM" : "SOOT", et ? "TUHK" : "ASH",
-                              "DPF TEMP", et ? "REGENIST" : "SINCE REGEN" };
-    const unsigned fields[4] = { ds_valid::SOOT, ds_valid::ASH, ds_valid::DPF_TEMP, ds_valid::LAST_REGEN };
-    const double values[4] = { d.sootG, d.ashG, d.dpfTempC, d.lastRegenKm };
-    const char* formats[4] = { "%.1f g", "%.1f g", "%.0f C", "%.0f km" };
-    const char* absent[4] = { "-- g", "-- g", "-- C", "-- km" };
-    for (int i = 0; i < 4; ++i) {
-        const int cx = (i % 2) ? 346 : 239;
-        const int y = i < 2 ? 22 : 93;
-        ds_font::drawSmoothCentered(rgb, W, H, cx, y, labels[i], 11, 150, 166, 188);
-        if (v & fields[i]) snprintf(buf, sizeof(buf), formats[i], values[i]);
-        else snprintf(buf, sizeof(buf), "%s", absent[i]);
-        const int size = ds_font::measureText(buf, 18) <= 98 ? 18 : 12;
-        ds_font::drawSmoothCentered(rgb, W, H, cx, y + 24, buf, size,
-                                    i == 3 ? 110 : 242, i == 2 ? 178 : 230, i == 2 ? 72 : 255);
+        fillRect(rgb, W, H, x + 1, y + 2, 1, 1, 164, 185, 210);
+        fillRect(rgb, W, H, x + 2, y + 1, 3, 1, 164, 185, 210);
+        fillRect(rgb, W, H, x + 4, y + 2, 3, 1, 164, 185, 210);
+        fillRect(rgb, W, H, x + 7, y + 1, 1, 1, 164, 185, 210);
     }
 }
 
-/* Shared layout keeps the pressure, thermal and battery tiles on every engine. */
+/* Enlarge just the digits of the two fast readings. Even -1000.0 hPa
+   must fit its column. */
+static void drawDpfReading(uint8_t* rgb, int W, int H, int cx, const char* value, bool temp) {
+    static uint8_t digits[128 * 32 * 3];
+    int width = ds_font::measureText(value, 24) + 2;
+    if (width > 128) width = 128;
+    fillRect(digits, width, 32, 0, 0, width, 32, 18, 22, 30);
+    ds_font::drawSmoothText(digits, width, 32, 1, 0, value, 24,
+                            temp ? 255 : 105, temp ? 181 : 225, temp ? 70 : 255);
+    const int scaled = width * 3 / 2;
+    const int left = cx - (scaled + (temp ? 28 : 40)) / 2;
+    blitBilinear(rgb, W, H, left, 39, scaled, 48, digits, width, 32);
+    if (temp) drawRingAA(rgb, W, H, left + scaled + 9, 69, 3, 1, 206, 221, 240);
+    ds_font::drawSmoothText(rgb, W, H, left + scaled + (temp ? 15 : 8), 60,
+                            temp ? "C" : "hPa", 18, 206, 221, 240);
+}
+
+static void drawDpfPanel(uint8_t* rgb, int W, int H, const EngineDashData& d, bool et) {
+    const unsigned v = d.valid;
+    const bool regenKnown = (v & ds_valid::REGEN) != 0;
+    const bool regenerating = regenKnown && d.regenActive;
+    char buf[48];
+
+    drawCard(rgb, W, H, 10, 10, 540, 96, 46, 58, 76);
+    fillRect(rgb, W, H, 210, 24, 1, 68, 46, 58, 76);
+    fillRect(rgb, W, H, 350, 24, 1, 68, 46, 58, 76);
+    drawDpfLabel(rgb, W, H, 110, 24, et ? "DPF ROHUVAHE" : "DPF PRESSURE DROP", et ? "DPF R" : NULL);
+    drawDpfLabel(rgb, W, H, 450, 24, et ? "DPF TEMPERATUUR" : "DPF TEMPERATURE");
+    if (v & ds_valid::DIFF) snprintf(buf, sizeof(buf), "%.1f", d.diffHpa);
+    else strcpy(buf, "--");
+    drawDpfReading(rgb, W, H, 110, buf, false);
+    if (v & ds_valid::DPF_TEMP) snprintf(buf, sizeof(buf), "%.0f", d.dpfTempC);
+    else strcpy(buf, "--");
+    drawDpfReading(rgb, W, H, 450, buf, true);
+
+    drawDpfLabel(rgb, W, H, 280, 24, et ? "REGENEREERIMINE" : "REGENERATION");
+    const char* status = !regenKnown ? "--" : regenerating
+        ? (et ? "AKTIIVNE" : "ACTIVE") : (et ? "EI TOIMU" : "INACTIVE");
+    if (regenerating) drawBox(rgb, W, H, 224, 49, 112, 33, 85, 51, 15, 235, 155, 48);
+    else drawBox(rgb, W, H, 224, 49, 112, 33, 27, 35, 46, 63, 81, 103);
+    ds_font::drawSmoothCentered(rgb, W, H, 280, 54, status, 18, regenerating ? 255 : 202,
+                                218, regenerating ? 147 : 238);
+
+    /* Each field has its own validity bit. Never infer a load percentage
+       or a regeneration countdown from mass, pressure or temperature. */
+    const bool percent = (v & ds_valid::LOAD) && d.loadPct >= 0.0 && d.loadPct <= 100.0;
+    const unsigned fields[] = { ds_valid::SOOT, ds_valid::ASH, ds_valid::SOOT_LOAD, ds_valid::LAST_REGEN,
+                                ds_valid::OIL, ds_valid::COOLANT, ds_valid::EGS_OIL, ds_valid::EXT };
+    const double values[] = { d.sootG, d.ashG, d.sootLoadG, d.lastRegenKm,
+                              d.oilC, d.coolantC, d.egsOilC, d.extC };
+    const char* labels[] = { et ? "TAHM" : "SOOT", et ? "TUHK" : "ASH",
+                             et ? "DPF KOORMUS" : "DPF LOAD", et ? "VIIMASEST REGEN." : "SINCE REGEN",
+                             et ? "MOOTORI OLI" : "ENGINE OIL", et ? "JAHUTUS" : "COOLANT",
+                             d.box == 3 ? "TCU" : "EGS", et ? "VALIS" : "OUTSIDE" };
+    for (int i = 0; i < 8; ++i) {
+        const int col = i % 4;
+        const int cx = 77 + col * 135;
+        const int y = i < 4 ? 114 : 186;
+        if (!col) drawCard(rgb, W, H, 10, y, 540, 64, 46, 58, 76);
+        else fillRect(rgb, W, H, 10 + col * 135, y + 10, 1, 44, 46, 58, 76);
+        drawDpfLabel(rgb, W, H, cx, y + 8, labels[i],
+                     et && i == 4 ? "MOOTORI " : et && i == 7 ? "V" : NULL, i == 7);
+        if (i == 2 && percent) snprintf(buf, sizeof(buf), "%.0f%%", d.loadPct);
+        else if (!(v & fields[i])) strcpy(buf, "--");
+        else if (i < 3) snprintf(buf, sizeof(buf), "%.1f g", values[i]);
+        else if (i == 3) snprintf(buf, sizeof(buf), "%.0f km", values[i]);
+        else snprintf(buf, sizeof(buf), "%.0f", values[i]);
+        if (i < 4) {
+            ds_font::drawSmoothCentered(rgb, W, H, cx, y + 29, buf, 18,
+                                        i == 3 ? 110 : 235, 233, 255);
+        } else {
+            const int w = ds_font::measureText(buf, 18);
+            int x = cx - (w + 22) / 2;
+            ds_font::drawSmoothText(rgb, W, H, x, y + 29, buf, 18, 229, 239, 251);
+            drawRingAA(rgb, W, H, x + w + 6, y + 37, 3, 1, 166, 190, 215);
+            ds_font::drawSmoothText(rgb, W, H, x + w + 11, y + 29, "C", 18, 166, 190, 215);
+        }
+    }
+}
+
+/* The diesel view occupies the full card. Other profiles retain the powertrain layout. */
 static unsigned renderEngineDpfPng(const EngineDashData& d, uint8_t* outPng, bool et = false) {
     static uint8_t rgb[kMaxW * kMaxH * 3];
     const int W = 560, H = 260;
     drawDarkBg(rgb, W, H);
-    if (d.family == 1) drawDpfPanel(rgb, W, H, d, et);
-    else drawPowertrainPanel(rgb, W, H, d, et);
+    if (d.family == 1) {
+        drawDpfPanel(rgb, W, H, d, et);
+        return encodeRgbPng(rgb, W, H, outPng);
+    }
+    drawPowertrainPanel(rgb, W, H, d, et);
     char buf[64], valBuf[32];
     const unsigned v = d.valid;
 
@@ -1731,7 +1777,9 @@ static unsigned renderFullscreenCockpitPng(const FullscreenMeta& m, uint8_t* out
     ds_font::drawSmoothCentered(rgb, W, H, 743, 11, buf, 14, 240, 246, 255);
 
     bool turboOn = (m.pollMs <= 500);
-    snprintf(buf, sizeof(buf), m.pollMs <= 250 ? "4Hz LIVE" : (m.pollMs <= 500 ? "2Hz LIVE" : (m.pollMs >= 2000 ? "ECO 2s" : "1Hz LIVE")));
+    const char* rate = m.pollMs == 200 ? "200 ms" : m.pollMs <= 250 ? "4Hz LIVE" :
+                       m.pollMs <= 500 ? "2Hz LIVE" : m.pollMs >= 2000 ? "ECO 2s" : "1Hz LIVE";
+    snprintf(buf, sizeof(buf), "%s", rate);
     drawBox(rgb, W, H, 834, 6, 118, 24, turboOn ? 18 : 20, turboOn ? 78 : 28, turboOn ? 46 : 38,
             turboOn ? 74 : 64, turboOn ? 225 : 80, turboOn ? 130 : 102);
     ds_font::drawSmoothCentered(rgb, W, H, 893, 11, buf, 12, turboOn ? 135 : 185, turboOn ? 255 : 200, turboOn ? 175 : 220);

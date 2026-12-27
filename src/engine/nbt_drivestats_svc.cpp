@@ -37,9 +37,10 @@ static const int kMaxBars = 15;
 static volatile sig_atomic_t g_stop = 0;
 static MostUds g_mostUds;
 static int g_fastPollMs = 1000;
+static bool g_liveBoost=false;
 
 static int udsReadDid(int s, uint8_t ecu, uint16_t did, unsigned char* out, size_t outMax, int ms) {
-    if (s < 0) { usleep(g_fastPollMs <= 500 ? 15000 : 60000); return g_mostUds.readDid(ecu, did, out, outMax, ms); }
+    if (s < 0) { usleep(g_liveBoost ? 5000 : g_fastPollMs <= 500 ? 15000 : 60000); return g_mostUds.readDid(ecu, did, out, outMax, ms); }
     return hsfz_read_did(s, ecu, did, out, outMax, ms);
 }
 
@@ -202,8 +203,12 @@ struct UdsData {
     unsigned sgbd,valid,injMask;
     double diffHpa,sootLoadG;
     power::Cache readings;
+    ds_dpf::BoostClock burst;
+    ds_dpf::Timing timing;
+    ds_dpf::View view;
     unsigned phase;
     unsigned gearId,secondId;
+    bool secondPossible;
     long long retryEngine,retryGear,retrySecond;
     double rpm,engineCoolant,engineOil;
     bool connected;
@@ -246,6 +251,7 @@ static void identifyPowertrain(int s,UdsData& u,long long now) {
     if (!u.sgbd && now>=u.retryEngine) {
         u.sgbd=readIdentity(s,HSFZ_ECU_DDE);
         c.engine=identify(HSFZ_ECU_DDE,u.sgbd);
+        u.secondPossible=c.engine && identify(0x13,u.sgbd);
         u.retryEngine=now+5000;
     }
     if (!u.gearId && now>=u.retryGear) {
@@ -253,7 +259,7 @@ static void identifyPowertrain(int s,UdsData& u,long long now) {
         c.gearbox=identify(HSFZ_ECU_EGS,u.gearId);
         u.retryGear=now+30000;
     }
-    if (c.engine && !u.secondId && now>=u.retrySecond && identify(0x13,u.sgbd)) {
+    if (u.secondPossible && !u.secondId && now>=u.retrySecond) {
         u.secondId=readIdentity(s,0x13);
         u.retrySecond=now+30000;
         if (u.secondId==u.sgbd) {
@@ -284,15 +290,15 @@ static void readValue(int s,UdsData& u,unsigned key,int timeout=500) {
 
 /* Retain the proven DDE7 temporary measurement list only on matching
  * profiles. Packed fields, secondary ECUs and all direct reads stay separate. */
-static void readGroup(int s,UdsData& u,unsigned first,unsigned second) {
-    if (g_stop) return;
+static bool readGroup(int s,UdsData& u,unsigned first,unsigned second,bool repeat=false) {
+    if (g_stop) return false;
     power::Cache& c=u.readings;
     if (!c.indirect(first) || !c.indirect(second) ||
         c.source(first)!=c.engine || c.source(second)!=c.engine) {
         readValue(s,u,first);
         if (!c.field(first) || !c.field(second) || c.source(first)!=c.source(second) ||
             c.field(first)->did!=c.field(second)->did) readValue(s,u,second);
-        return;
+        return false;
     }
     const power::Field& a=*c.field(first);
     const power::Field& b=*c.field(second);
@@ -301,25 +307,34 @@ static void readGroup(int s,UdsData& u,unsigned first,unsigned second) {
                           (unsigned char)(b.did>>8),(unsigned char)b.did,1,b.bytes()};
     unsigned char read[]={0x22,0xf3,3}, out[64];
     int n;
-    for (int step=0;step<3;++step) {
+    for (int step=repeat?2:0;step<3;++step) {
         unsigned char* data=step==0?clear:step==1?fill:read;
         int len=step==0?sizeof(clear):step==1?sizeof(fill):sizeof(read);
         n=s<0?g_mostUds.txrx(HSFZ_ECU_DDE,data,len,out,sizeof(out),500)
              :hsfz_uds_request(s,HSFZ_ECU_DDE,data,len,out,sizeof(out),500);
-        if (n<0) return;
+        if (n<0) return false;
         if (step==0 && !((n==4 && out[0]==0x6c && out[1]==3 && out[2]==0xf3 && out[3]==3) ||
-                         (n==3 && out[0]==0x7f && out[1]==0x2c && out[2]==0x31))) return;
+                         (n==3 && out[0]==0x7f && out[1]==0x2c && out[2]==0x31))) return false;
         if (step==1 && !(n==4 && out[0]==0x6c && out[1]==1 && out[2]==0xf3 && out[3]==3)) {
             if (n==3 && out[0]==0x7f && out[1]==0x2c && (out[2]==0x31 || out[2]==0x13)) {
                 readValue(s,u,first); readValue(s,u,second);
             }
-            return;
+            return false;
         }
     }
-    if (n!=3+a.bytes()+b.bytes() || out[0]!=0x62 || out[1]!=0xf3 || out[2]!=3) return;
+    if (n!=3+a.bytes()+b.bytes() || out[0]!=0x62 || out[1]!=0xf3 || out[2]!=3) return false;
     const long long now=nowMs();
-    u.readings.accept(first,out+3,a.bytes(),now);
-    u.readings.accept(second,out+3+a.bytes(),b.bytes(),now);
+    if (repeat) {
+        // Never publish the first half of a malformed repeated pair.
+        power::Cache next=c;
+        if (!next.accept(first,out+3,a.bytes(),now) ||
+            !next.accept(second,out+3+a.bytes(),b.bytes(),now)) return false;
+        c=next;
+        return true;
+    }
+    const bool ok1=u.readings.accept(first,out+3,a.bytes(),now);
+    const bool ok2=u.readings.accept(second,out+3+a.bytes(),b.bytes(),now);
+    return ok1 && ok2;
 }
 
 static void pollPowertrain(int s,UdsData& u) {
@@ -373,7 +388,7 @@ static void pollGearText(int s,UdsData& u,bool pageView) {
         const Field* f=u.readings.field(key);
         if (g_stop || !f || f->width) continue;
         unsigned char b[64];
-        int n=udsReadDid(s,HSFZ_ECU_EGS,f->did,b,sizeof(b)-1,pageView?150:350);
+        int n=udsReadDid(s,HSFZ_ECU_EGS,f->did,b,sizeof(b)-1,350);
         if (n<1) continue;
         b[n]=0;
         int j=0;
@@ -395,20 +410,74 @@ static void pollGearText(int s,UdsData& u,bool pageView) {
     }
 }
 
-static bool dpfPageLive(long long now) {
-    FILE* f=fopen(ds_dpf::kPage,"r");
-    if (!f) return false;
-    long long stamp=0;
-    int parsed=fscanf(f,"%lld",&stamp);
-    fclose(f);
-    return parsed==1 && ds_dpf::live(stamp,now);
+// Each foreground pressure sample also refreshes one secondary value.
+// Keep the two existing direct gearbox requests separate from the DDE list.
+static void pollBoostView(int s,UdsData& u) {
+    using namespace power;
+    ds_dpf::BoostClock& clock=u.burst;
+    Cache& c=u.readings;
+    clock.started=nowMs();
+    // Always include the absolute intake pressure. Update the ambient
+    // reference on entry if needed, and regularly during longer sessions.
+    const bool grid=u.view==ds_dpf::GRID;
+    unsigned companion=RAIL;
+    bool staleBaro=!c.fresh(BARO,clock.started) || clock.started-c.seen[BARO]>=25000;
+    if (staleBaro && clock.tick%5==0) companion=BARO;
+    else if (grid && clock.tick%5==2) {
+        static const unsigned diesel[]={BAT,TEMP,SOOT,MODE,COOLANT,OIL};
+        static const unsigned petrol[]={RPM,AIR_TEMP,BAT,RPM,COOLANT,OIL};
+        unsigned slot=clock.slow++%6;
+        companion=c.engine->family==1?diesel[slot]:petrol[slot];
+    } else if (!grid && clock.tick%25==7) {
+        companion=(clock.slow++%2)?COOLANT:OIL;
+    }
+    if (!c.field(companion)) companion=RAIL;
+    // Reuse only a just-confirmed intake/rail pair on the same live MOST
+    // stream. No list is carried across transport, focus or layout changes.
+    // Re-prime periodically. A failed repeat falls back to fresh definitions.
+    bool pair=s<0 && companion==RAIL && c.indirect(INTAKE) && c.indirect(RAIL);
+    bool repeat=pair && clock.canRepeat(clock.started);
+    long long prior=c.seen[INTAKE];
+    bool ok=readGroup(s,u,INTAKE,companion,repeat);
+    u.timing.sample(clock.started,c.seen[INTAKE],prior);
+    if (repeat && !ok) clock.noRepeat=true;
+    if (pair && ok) {
+        clock.ready=true;
+        clock.lastReply=c.seen[INTAKE];
+        clock.repeat=repeat?clock.repeat+1:0;
+    } else clock.invalidate();
 }
 
-/* A "true" result delegates just the scheduled gear read to pollUds.
- * The pressure job never waits behind the normal eight-phase sweep. */
+static void boostAux(int s,UdsData& u) {
+    using namespace power;
+    ds_dpf::BoostClock& clock=u.burst;
+    const long long now=nowMs();
+    if (now<clock.auxDue || g_stop) return;
+    if (clock.due-now<100 && now-clock.auxDue<1200) return;
+    // Only direct reads here. Never redefine the active measurement list.
+    unsigned k=clock.aux++%8;
+    if (!(k&1)) pollGearText(s,u,true);
+    else if ((k==1 || k==5) && u.view==ds_dpf::GRID) readValue(s,u,SOC,400);
+    else readValue(s,u,GBOX,350);
+    clock.auxDue=now+750;
+}
+
+static ds_dpf::View pageRequest(long long now) {
+    FILE* f=fopen(ds_dpf::kPage,"r");
+    if (!f) return ds_dpf::NORMAL;
+    long long stamp=0;
+    int mode=0;
+    int parsed=fscanf(f,"%lld %d",&stamp,&mode);
+    fclose(f);
+    if (parsed<1 || !ds_dpf::live(stamp,now)) return ds_dpf::NORMAL;
+    if (parsed==1) return ds_dpf::DPF;
+    return mode>=ds_dpf::DPF && mode<=ds_dpf::TRACE?(ds_dpf::View)mode:ds_dpf::NORMAL;
+}
+
 static bool pollDpfView(int s,UdsData& u,ds_dpf::Clock& clock) {
     using namespace power;
-    static const unsigned companions[]={BARO,SOOT,LOAD_G,ASH,DIST,BAT,MODE,AMPS,BAT_TEMP,AIR_TEMP,COOLANT,OIL,RPM};
+    static const unsigned companions[]={SOOT,LOAD_G,ASH,DIST,MODE,COOLANT,OIL};
+    const long long start=nowMs(),prior=u.readings.seen[DIFF];
     switch (clock.job()) {
     case ds_dpf::PRESSURE_TEMP:
         readGroup(s,u,DIFF,TEMP);
@@ -416,30 +485,25 @@ static bool pollDpfView(int s,UdsData& u,ds_dpf::Clock& clock) {
     case ds_dpf::PRESSURE_AUX:
         readGroup(s,u,DIFF,companions[clock.companion++%(sizeof(companions)/sizeof(companions[0]))]);
         break;
-    case ds_dpf::INTAKE_RAIL:
-        readGroup(s,u,INTAKE,RAIL);
-        break;
     case ds_dpf::AUX:
-        switch ((clock.other++)%8) {
-        case 0: case 2: case 4: case 6: return true;
-        case 1: readValue(s,u,SOC,150); break;
-        case 3: readValue(s,u,GBOX,150); break;
-        case 5:
-            if (u.readings.field(HISTORY)) readValue(s,u,HISTORY,150);
-            else readGroup(s,u,CYL1,CYL2);
-            break;
-        case 7: readGroup(s,u,CYL3,CYL4); break;
-        }
+        if ((clock.other++%3)!=0) return true;
+        readValue(s,u,GBOX,400);
+        break;
+    case ds_dpf::IDLE:
         break;
     }
+    if (clock.job()==ds_dpf::PRESSURE_TEMP || clock.job()==ds_dpf::PRESSURE_AUX)
+        u.timing.sample(start,u.readings.seen[DIFF],prior);
     return false;
 }
 
-static void pollUds(UdsData& u,ds_dpf::Clock* view) {
+static void pollUds(UdsData& u,ds_dpf::Clock* view,bool extra=false) {
+    if (view && view->job()==ds_dpf::IDLE) return;
     char err[64];
     bool useMost = g_mostUds.ready();
     int s = -1;
     if (!useMost) {
+        u.burst.invalidate();
         if (u.zgwIp[0]) s = hsfz_connect(u.zgwIp, HSFZ_PORT, 800, err, sizeof(err));
         if (s < 0) {
             char disc[32] = "";
@@ -451,14 +515,19 @@ static void pollUds(UdsData& u,ds_dpf::Clock* view) {
         if (s < 0) {
             u.zgwIp[0] = '\0';
             u.connected = false;
-            u.valid=0; u.injMask=0;
-            memset(u.readings.seen,0,sizeof(u.readings.seen));
+            // A failed gateway connection is not a new sample. Expire
+            // each measurement at its existing deadline independently.
+            u.readings.exportValues(u,nowMs());
             return;
         }
     }
 
-    if (!view) identifyPowertrain(s,u,nowMs());
-    if (view) {
+    if (!view && !g_liveBoost && (!u.sgbd || !u.gearId || (u.secondPossible && !u.secondId)))
+        identifyPowertrain(s,u,nowMs());
+    if (g_liveBoost) {
+        if (extra) boostAux(s,u);
+        else pollBoostView(s,u);
+    } else if (view) {
         if (pollDpfView(s,u,*view)) pollGearText(s,u,true);
     } else {
         pollPowertrain(s,u);
@@ -984,9 +1053,18 @@ static void writeState(const FuelRing& r1, const FuelRing& r10, const CdsData& c
     for (int i = 0; i < uds.dtcCount && i < 6; ++i) {
         fprintf(f, ",%s:%06X:%02X", uds.dtcEcu[i], uds.dtcCode[i] & 0xFFFFFFu, (unsigned)uds.dtcStatus[i]);
     }
-    fprintf(f, "\npoll_ms=%d\n", dpfView ? (int)ds_dpf::PRESSURE_MS : g_fastPollMs);
+    fprintf(f, "\npoll_ms=%d\n", dpfView ? (int)ds_dpf::PRESSURE_MS :
+            (g_liveBoost ? (int)ds_dpf::BOOST_MS : g_fastPollMs));
+    if (g_liveBoost)
+        fprintf(f,"boost_sample_ms=%lld\nboost_request_ms=%lld\nboost_count=%u\n",
+                uds.readings.seen[power::INTAKE],uds.burst.started,uds.burst.tick);
     if (dpfView) fprintf(f,"dpf_sample_ms=%lld,%lld\n",
                          uds.readings.seen[power::DIFF],uds.readings.seen[power::TEMP]);
+    if (dpfView || g_liveBoost) {
+        const ds_dpf::Timing& m=uds.timing;
+        fprintf(f,"%s_timing=last_ms:%lld,avg_ms:%lld,max_ms:%lld,period_ms:%lld,avg_period_ms:%lld,ok:%u,miss:%u\n",
+                dpfView?"dpf":"boost",m.elapsed,m.mean(),m.maximum,m.period,m.meanPeriod(),m.valid,m.missed);
+    }
     fclose(f);
     chmod(kStateTmp, 0644);
     rename(kStateTmp, kStateFile);
@@ -1023,18 +1101,20 @@ int main() {
 
     while (!g_stop) {
         int sleepUs = (g_fastPollMs <= 250) ? 200000 : ((g_fastPollMs <= 500) ? 250000 : 500000);
-        if (dpfView) {
-            long long waitMs=dpfClock.due-nowMs();
+        if (dpfView || g_liveBoost) {
+            long long waitMs=(g_liveBoost?uds.burst.due:dpfClock.due)-nowMs();
             if (waitMs>0) usleep((unsigned)(waitMs>ds_dpf::STEP_MS ? ds_dpf::STEP_MS : waitMs)*1000u);
         } else usleep(sleepUs);
         long long now = nowMs();
         double dtSec = (double)(now - lastTick) / 1000.0;
-        if (dtSec < 0.05 || dtSec > 10.0) dtSec = 0.5;
+        if (dtSec < 0.0 || dtSec > 10.0) dtSec = 0.5;
         lastTick = now;
 
         /* Check commands from iDrive plugin */
+        if (access(ds_clear::kReq,F_OK)==0) uds.burst.invalidate();
         handleClearRequest(uds);
         if (access(kCmdFile, F_OK) == 0) {
+            uds.burst.invalidate();
             char cmd[32] = "";
             FILE* cf = fopen(kCmdFile, "r");
             if (cf) {
@@ -1099,13 +1179,27 @@ int main() {
         }
 
         const long long current=nowMs();
-        const bool showDpf=uds.readings.field(power::DIFF) && dpfPageLive(current);
-        if (showDpf!=dpfView) {
-            dpfView=showDpf;
+        ds_dpf::View requested=pageRequest(current);
+        if ((requested==ds_dpf::DPF && !uds.readings.field(power::DIFF)) ||
+            (ds_dpf::fast(requested) && (!uds.readings.field(power::INTAKE) || !uds.readings.field(power::BARO))))
+            requested=ds_dpf::NORMAL;
+        if (requested!=uds.view) {
+            uds.view=requested;
+            dpfView=requested==ds_dpf::DPF;
+            g_liveBoost=ds_dpf::fast(requested);
+            uds.burst.start(current);
+            uds.timing.reset();
             if (dpfView) dpfClock.start(current);
-            else nextUds=current;
+            else if (!g_liveBoost) { nextUds=current; uds.phase=0; }
         }
-        if (dpfView) {
+        bool extra=false;
+        if (g_liveBoost) {
+            if (current>=uds.burst.due) {
+                pollUds(uds,NULL);
+                uds.burst.advance(nowMs());
+                extra=true;
+            }
+        } else if (dpfView) {
             if (current>=dpfClock.due) {
                 pollUds(uds,&dpfClock);
                 dpfClock.advance(nowMs());
@@ -1121,6 +1215,8 @@ int main() {
         }
 
         writeState(r1, r10, cds, uds, perf, liveL100,dpfView);
+        // Publish the pressure first. Slow ancillary reads run between samples.
+        if (extra && !g_stop && nowMs()>=uds.burst.auxDue) pollUds(uds,NULL,true);
     }
 
     saveHistory(r1, r10);
