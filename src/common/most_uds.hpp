@@ -188,6 +188,21 @@ public:
         return -1;
     }
 
+    int readDidList(uint8_t ecu, uint16_t did, uint8_t len, uint8_t* out, size_t outMax, int timeoutMs = 600) {
+        uint8_t clr[4]  = { 0x2C, 0x03, 0xF3, 0x03 };
+        uint8_t fill[8] = { 0x2C, 0x01, 0xF3, 0x03, (uint8_t)(did >> 8), (uint8_t)(did & 0xFF), 0x01, len };
+        uint8_t rd[3]   = { 0x22, 0xF3, 0x03 };
+        uint8_t rsp[64];
+        (void)txrx(ecu, clr, 4, rsp, sizeof(rsp), 250);
+        int n = txrx(ecu, fill, 8, rsp, sizeof(rsp), timeoutMs);
+        if (n < 4 || rsp[0] != 0x6C || rsp[1] != 0x01 || rsp[2] != 0xF3 || rsp[3] != 0x03) return -1;
+        n = txrx(ecu, rd, 3, rsp, sizeof(rsp), timeoutMs);
+        if (n < 3 + (int)len || rsp[0] != 0x62 || rsp[1] != 0xF3 || rsp[2] != 0x03) return -2;
+        if ((size_t)len > outMax) len = (uint8_t)outMax;
+        if (len > 0 && out) memcpy(out, rsp + 3, len);
+        return (int)len;
+    }
+
 private:
     enum { kFBlock = 0x06, kInst = 0xF0, kFkt = 0x050 };
 

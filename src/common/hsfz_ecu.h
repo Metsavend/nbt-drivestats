@@ -426,4 +426,25 @@ static int hsfz_start_routine(int s, unsigned char ecu, unsigned short rid, int 
     return -1;
 }
 
+/* BMW DDE7 temporary diagnostic list (2C 03 F3 03 -> 2C 01 F3 03 <DID> 01 <len> -> 22 F3 03).
+ * Ref: myNBT-iD4-Apps platform/diagnostic-list (GPL-3.0). */
+static int hsfz_read_did_list(int s, unsigned char ecu, unsigned short did, unsigned char len,
+                              unsigned char* out, size_t out_max, int timeout_ms)
+{
+    unsigned char clr[4]  = { 0x2C, 0x03, 0xF3, 0x03 };
+    unsigned char fill[8] = { 0x2C, 0x01, 0xF3, 0x03,
+                              (unsigned char)(did >> 8), (unsigned char)(did & 0xFF), 0x01, len };
+    unsigned char rd[3]   = { 0x22, 0xF3, 0x03 };
+    unsigned char resp[64];
+    int n;
+    (void)hsfz_uds_request(s, ecu, clr, 4, resp, sizeof(resp), 250);
+    n = hsfz_uds_request(s, ecu, fill, 8, resp, sizeof(resp), timeout_ms);
+    if (n < 4 || resp[0] != 0x6C || resp[1] != 0x01 || resp[2] != 0xF3 || resp[3] != 0x03) return -1;
+    n = hsfz_uds_request(s, ecu, rd, 3, resp, sizeof(resp), timeout_ms);
+    if (n < 3 + (int)len || resp[0] != 0x62 || resp[1] != 0xF3 || resp[2] != 0x03) return -2;
+    if ((size_t)len > out_max) len = (unsigned char)out_max;
+    if (len > 0 && out) memcpy(out, resp + 3, len);
+    return (int)len;
+}
+
 #endif

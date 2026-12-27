@@ -59,6 +59,11 @@ static int udsStartRoutine(int s, uint8_t ecu, uint16_t rid, int ms) {
     return hsfz_start_routine(s, ecu, rid, ms);
 }
 
+static int udsReadDidList(int s, uint8_t ecu, uint16_t did, uint8_t len, unsigned char* out, size_t outMax, int ms) {
+    if (s < 0) { usleep(60000); return g_mostUds.readDidList(ecu, did, len, out, outMax, ms); }
+    return hsfz_read_did_list(s, ecu, did, len, out, outMax, ms);
+}
+
 static void onSig(int) { g_stop = 1; }
 
 static long long nowMs() {
@@ -466,13 +471,43 @@ static void pollUds(UdsData& u, bool includeSlow) {
             any = true;
         }
     }
+    /* DDE7 N47/N57 fallback via F303 temporary list: 0x5956 (Epm_numCyl) & 0x5591..0x5596 (injectors).
+     * Ref: myNBT-iD4-Apps PR #73 (GPL-3.0). */
+    if (foundCyls == 0) {
+        int maxCyl = (u.cylCount == 6) ? 6 : 4;
+        n = udsReadDidList(s, HSFZ_ECU_DDE, 0x5956, 1, b, sizeof(b), 500);
+        if (n >= 1 && (b[0] == 4 || b[0] == 6)) {
+            maxCyl = (int)b[0];
+            u.cylCount = maxCyl;
+        }
+        for (int ci = 0; ci < maxCyl; ++ci) {
+            unsigned short did = (unsigned short)(0x5591 + ci);
+            n = udsReadDidList(s, HSFZ_ECU_DDE, did, 2, b, sizeof(b), 500);
+            if (n >= 2) {
+                int16_t sv = (int16_t)(((unsigned)b[0] << 8) | b[1]);
+                double v = (double)sv * 0.01;
+                if (v >= -10.0 && v <= 10.0) {
+                    u.injCorr[ci] = v;
+                    foundCyls = ci + 1;
+                    any = true;
+                }
+            }
+        }
+    }
     if (foundCyls >= 6) u.cylCount = 6;
     else if (foundCyls >= 4) u.cylCount = 4;
     else if (u.cylCount == 0) u.cylCount = 4;
 
-    /* Battery IBS (SoC / Current / Temp from DDE/FEM if available) */
-    n = udsReadDid(s, HSFZ_ECU_DDE, 0x5840, b, sizeof(b), 500);
-    if (n >= 1) { u.battSocPct = (double)b[0]; any = true; }
+    /* Battery IBS (SoC / Current / Temp from DDE/FEM):
+     * DDE7 N47/N57 reports Battery SoC % at byte 17 of DID 0x4023 (ref: myNBT-iD4-Apps PR #73). */
+    n = udsReadDid(s, HSFZ_ECU_DDE, 0x4023, b, sizeof(b), 600);
+    if (n >= 18 && b[17] <= 100) {
+        u.battSocPct = (double)b[17];
+        any = true;
+    } else {
+        n = udsReadDid(s, HSFZ_ECU_DDE, 0x5840, b, sizeof(b), 500);
+        if (n >= 1 && b[0] <= 100) { u.battSocPct = (double)b[0]; any = true; }
+    }
     n = udsReadDid(s, HSFZ_ECU_DDE, 0x5841, b, sizeof(b), 500);
     if (n >= 2) {
         int16_t sv = (int16_t)(((unsigned)b[0] << 8) | b[1]);
