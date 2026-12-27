@@ -128,8 +128,6 @@ static bool boostTest(ds_dpf::View view,unsigned latency) {
     printf("BOOST_60S view=%d per_exchange=%u requests=%u setups=%u max_gap_ms=%lld\n",
            (int)view,latency,sim.pressureReads,sim.setup,maxGap);
     CHECK_PROFILE(sim.pressureReads==u.burst.tick && !sim.err && sim.setup<sim.pressureReads);
-    CHECK_PROFILE(u.timing.valid==sim.pressureReads && !u.timing.missed && u.timing.maximum==latency*3);
-    CHECK_PROFILE(u.timing.meanPeriod()>=200 && u.timing.meanPeriod()<=maxGap);
     if (latency<=60) CHECK_PROFILE(sim.pressureReads==300 && maxGap==200);
     if (latency==80) CHECK_PROFILE(sim.pressureReads>260 && maxGap<=250);
     // Force loss of a short-lived measurement list. Retry only on the next

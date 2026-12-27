@@ -320,6 +320,10 @@ static int hsfz_uds_request(int s, unsigned char target_ecu,
             if (uds_len >= 3 && resp[0] == 0x7F && resp[2] == 0x78) continue;
             /* 7F <svc> 21 = busyRepeatRequest */
             if (uds_len >= 3 && resp[0] == 0x7F && resp[2] == 0x21) {
+#ifdef NBT_DS_HAS_SERVICE_REQUESTS
+                /* The service worker never repeats a write after a busy reply. */
+                if (req[0] == 0x2E) return (int)uds_len;
+#endif
                 if (++busy_retries > 3) return HSFZ_ERR_BUSY;
                 usleep(100000);
                 break;

@@ -17,6 +17,7 @@
       <raAction id="21"/>
       <raAction id="22"/>
       <raAction id="31"/>
+      <raAction id="32"/>
       <raAction id="41"/>
       <raAction id="81"/>
       <combinedAction id="82"><actions><raAction id="83"/><hmiAction id="84" target="85"/></actions></combinedAction>
@@ -49,6 +50,7 @@
 
       <textIdModel id="300" textId="300" preinst="false"/>
       <textIdModel id="307" textId="307" preinst="false"/>
+      <textIdModel id="330" textId="330" preinst="false"/>
 
       <textIdModel id="400" textId="400" preinst="false"/>
       <textIdModel id="401" textId="401" preinst="false"/>
@@ -79,6 +81,7 @@
       <imageIdModel id="973" imageId="3" preinst="false"/>
       <imageIdModel id="974" imageId="4" preinst="false"/>
       <imageIdModel id="978" imageId="5" preinst="false"/>
+      <imageIdModel id="981" imageId="6" preinst="false"/>
     </models>
     <hmiStates>
       <!-- Main Hub (page 10) -->
@@ -127,6 +130,9 @@
             </properties>
           </image>
           <button id="316" action="31" model="307" text="Refresh UDS Now"/>
+          <button id="317" action="32" model="330" text="Request DPF regeneration">
+            <properties><property id="3" value="false"/></properties>
+          </button>
         </components>
       </hmiState>
 
@@ -242,6 +248,10 @@
           <button id="967" action="31" imageModel="973" tooltipModel="307"><properties><property id="1" value="true"/><property id="22" value="true"/></properties><tooltipText>Refresh UDS</tooltipText></button>
           <button id="968" action="122" imageModel="974" tooltipModel="1096"><properties><property id="1" value="true"/><property id="22" value="true"/></properties><tooltipText>Live Rate</tooltipText></button>
           <button id="979" action="21" imageModel="978" tooltipModel="204"><properties><property id="1" value="true"/><property id="22" value="true"/></properties><tooltipText>1 km / 10 km</tooltipText></button>
+          <button id="980" action="32" imageModel="981" tooltipModel="330">
+            <properties><property id="1" value="true"/><property id="3" value="false"/><property id="22" value="true"/></properties>
+            <tooltipText>Request DPF regeneration</tooltipText>
+          </button>
         </toolbarComponents>
         <components>
           <image id="955" model="210">

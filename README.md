@@ -1,55 +1,92 @@
-# DriveStats R5.2 for original BMW NBT
+# NBT-DriveStats
 
-R5.2 removes boost, rail pressure and battery readings from the diesel DPF page and its dedicated polling cycle. Gauges, M-Grid and Trace request boost every 200 ms when the controller supports it. A slow reply can delay the next request. The graph counts each timestamped sample once. Engine and transmission identities are kept in memory after the first successful lookup for the life of the service. They are checked again on a new start.
+[![Website](https://img.shields.io/badge/Website-nbt.metsavend.ee-1c69d4?style=for-the-badge&logo=googlechrome&logoColor=white)](https://nbt.metsavend.ee)
+[![Buy Me a Coffee](https://img.shields.io/badge/Support-Buy%20Me%20a%20Coffee-ff7a18?style=for-the-badge&logo=paypal&logoColor=white)](https://paypal.me/RainerTok)
 
-This is the full DriveStats project with the F-series controller profiles and the module-specific BMW fault dictionary. It includes a prebuilt QNX 6.5 x86 payload for a compatible original NBT running iDrive 4. No files from another car, connected PC or external database are required during use.
+> **Website, Guides & BMW NBT Manager (Android APK):** **[https://nbt.metsavend.ee](https://nbt.metsavend.ee)**
 
-## Install on another NBT
+![NBT-DriveStats Live on BMW F11 NBT](docs/drivestats-showcase.jpg)
 
-Read [INSTALL.md](installer/INSTALL.md). Keep the entire installer directory together. The Python installer, manifest and ten runtime files are included. No firmware flash or new coding dataset is included. This build has been tested offline. Compatibility with a particular head unit and its controllers needs a parked check.
+Standalone **BMW NBT (iDrive 4, QNX 6.5.0 x86)** native iDrive app under **Vehicle information** providing live telemetry, BMW Car X-Ray with **xDrive torque**, **50 auto-detected BMW F-Series ECU profiles**, Fuel History, Engine & DPF monitoring + regeneration request, 200 ms Boost Gauges / M-Grid / Trace, Performance Timer, Injectors, Battery & IBS, and **26-ECU Fault Diagnostics** with a 197,884-record BMW DTC dictionary.
 
-## Data and detection
+> **100% OBD-Free Native MOST Diagnostics:** CarDataService (CDS) telemetry and multi-ECU UDS diagnostics run directly over the head unit's internal BMW MOST bus (`06/F0/050`) — no OBD dongle, ENET cable, PC, or external database required during driving.
 
-DriveStats requests the BMW F150 diagnostic index separately from the primary engine at address 12 and gearbox at 18, in hexadecimal. Eligible paired engines also check the second controller at 13. The reporting address and full diagnostic index select a profile. No VIN or manually chosen engine model is stored. The built-in mapping covers 91 combinations across 50 profiles. Some apply to multiple models. Actual sensor coverage depends on the responding controllers.
+---
 
-- [Controller profiles](docs/profiles/coverage.csv) lists accepted IDs, controller family, temperature type, cylinder channels and available data IDs. Series candidates are informational. A missing measurement ID means that this profile has no verified mapping for the field.
-- [Signal definitions](docs/profiles/signals.csv) lists widths, offsets and scaling. A negative width denotes a signed integer. Fields use big-endian byte order. The displayed value uses the raw value times the multiplier plus the offset.
-- The diesel screen retains the 500 ms pressure and 2 s exhaust temperature targets. Slower responses can affect real refresh intervals. Petrol profiles use the corresponding engine and cylinder roughness screens. The cylinder display supports 3, 4, 6, 8 and 12 positions where applicable.
-- The battery page can show 12 V voltage, current, charge and temperature plus capacity, previous-day charge and a positive health estimate where available. Some older petrol variants lack a verified current signal. A TCU reading represents the transmission controller's temperature. The oil and controller temperatures are distinct measurements.
-- The binary fault dictionary contains 614 exact controller routes and 122 address fallback groups. It is the same dictionary as R4. An exact module and fault-code match is marked **Exact** in English or **Tapne** in Estonian. Address-only and ambiguous results retain their original handling. No matches were broadened or removed.
+## Key Features (`v0.5.4` / R5.4)
 
-## Checking live timing
+### 1. BMW Car X-Ray & Live xDrive (VTG) Torque
+- Full-screen vehicle X-Ray overview showing live coolant, engine oil, gearbox oil, boost, RPM / DPF soot, and battery telemetry.
+- **xDrive Transfer Case Tile (`0x19`):** Auto-detects the transfer case controller (`LMV_01`, `LMV_F45`, `LMV_G11`, `LMV_G70`, `LMV_U06`) when X-Ray opens and displays live front-axle torque in **Nm** and **`% OF REQ`** every `500 ms`. Automatically hidden on RWD cars or unrecognized controllers.
 
-Test one page at a time with other diagnostic clients disconnected. On compatible controllers DriveStats briefly reuses an existing two-channel measurement list for identical requests on MOST. It resets the list on changes to the requested fields and falls back to fresh setup after a failed repeat. Other diagnostic clients may overwrite the list.
+| Controller | `F150` ID (`0x19`) | Torque DIDs | Display |
+|---|---|---|---|
+| `LMV_01` | `0F1480` | `4003`, `4002` | Actual front-axle Nm + `% OF REQ` |
+| `LMV_F45` | `0F2190` | `401D`, `DB31` (`401F`/`4020`) | Estimated Nm + `% OF REQ` |
+| `LMV_G11` | `0F2180` | `DB32` | Actual front-axle Nm + `% OF REQ` |
+| `LMV_G70` | `0F29E0` | `DB32` | Actual front-axle Nm + `% OF REQ` |
+| `LMV_U06` | `0F29D0` | `4022`, `4020` | Requested Nm (`REQUESTED`) |
 
-The existing RAM snapshot at `/fs/ram3/nbt-ds-state.txt` includes `dpf_timing` or `boost_timing` while that view is active. Each page change resets these counters. No timing log is saved. The values describe requests by the service and exclude time spent rendering the screen.
+### 2. Automatic BMW `F150` Powertrain Detection (50 Profiles / 91 Routes)
+- Automatically identifies engine (`0x12`, plus dual-ECU `0x13` where equipped) and transmission (`0x18`, ZF 8HP) via BMW `F150` diagnostic index — no manual engine selection or VIN storage required.
+- Covers **50 profiles across 91 combinations** (N47, N57, B47, B57, N20, N55, B48, B58, S55, N63, S63 & more).
+- Full verified mappings: [docs/profiles/coverage.csv](docs/profiles/coverage.csv) and [docs/profiles/signals.csv](docs/profiles/signals.csv).
 
-- `last_ms`, `avg_ms` and `max_ms` measure the interval from starting the measurement group through receipt of a valid pressure sample, including any list setup.
-- `period_ms` and `avg_period_ms` measure the interval between the starts of successful measurements. Use these after at least two valid replies.
-- `ok` and `miss` count successful measurements and attempted groups that produced no fresh sample. A connection failure before the group starts can extend the period without increasing the miss count.
+### 3. Diesel DPF Monitor & Confirmed On-Road Regeneration Request
+- Dedicated fast diesel DPF view (`500 ms` differential pressure, `2 s` exhaust temperature, soot/ash mass, distance since last regen).
+- **5 Live DPF States:** `Inactive`, `Requested`, `Active`, `Blocked`, `Interrupted`.
+- **On-Road DPF Regeneration Request (7 diesel profiles / 22 diagnostic IDs: `D70BX7A0`, `D75BX7A0`, `D72N47A0`, `D73N57A0`, `D73N57E0`, `D83BX7C0`, `D94BX7A0`):**
+  - Strictly gated by safety interlocks: vehicle must be stationary, matched ECU identity, fresh readings, `>= 10 L` fuel, no active engine faults, no lockout/pending cycle, **1–8 s double-press confirmation**, and a `60 s` cooldown guard.
+  - Requests an on-road regeneration cycle for the next drive (the DDE decides when driving conditions permit; no stationary burn or fault/lock override).
 
-## Source and build
+### 4. Sport Gauges, 200 ms Boost Trace, Injectors, Battery & Fuel History
+- **200 ms Live Boost Polling** on Gauges, M-Grid, and Boost/Rail Trace (deduplicated timestamped samples).
+- **Fuel History (ID6/ID7 M-Performance 15-bar graph):** Instant `1 km` / `10 km` switching recorded simultaneously in the background and persisted across drives.
+- **Injectors & Cylinder Roughness:** Supports 3, 4, 6, 8, and 12 cylinder layouts (including DDE7 `F303` smooth-running corrections on N47/N57).
+- **Battery & IBS:** Live voltage, current, state of charge (`SoC`), temperature, capacity, and health estimate where supported.
+- **Performance Sprint Timer & Warm-Up Thermal History.**
 
-The files under src/ implement the original slot loader, iDrive screens, diagnostics, local service and resources. The project is based on [Metsavend/nbt-drivestats](https://github.com/Metsavend/nbt-drivestats). Existing source license notices are retained.
+### 5. 26-ECU OBD-Free Fault Scanner & 197,884-Record BMW DTC Dictionary
+- Scans 26 BMW F-Series ECUs natively over MOST with an embedded binary fault dictionary ([data/bmw-dtc.bin](data/bmw-dtc.bin)): **614 exact controller routes**, **122 address fallbacks**, and **197,884 records** (`Exact` / `Täpne` indicator for exact module matches).
+- Paginated in-car fault list and dedicated **Clear All Faults** button backed by a safe volatile RAM mailbox.
 
-The two CSV files and data/bmw-dtc.bin are the complete diagnostic data inputs. The build reproduces src/engine/powertrain_data.inc from the CSVs and checks the dictionary's SHA-256 before copying it into the payload. It uses no source diagnostic suite, ECU program files, SQLite database or vehicle logs.
+### 6. Regional Speed-Lock Bypass
+- Built-in `CSpecialAppsHelper` hook keeps `NBT-DriveStats` accessible while driving even in speed-locked regions (Australia, Hong Kong, Taiwan, Japan, US).
 
-For an offline check of the shipped files, run the following in the project root using Python 3.10 or later.
+---
 
+## BMW NBT Manager (Android Companion App)
+
+Pair `NBT-DriveStats` with the free **[BMW NBT Manager](https://nbt.metsavend.ee)** Android app over your car's Wi-Fi (`http://192.168.105.1:8000`) for:
+- **1-Click Wireless Installs & Updates** with safe A/B slots and Dual-Network 4G/5G + Car Wi-Fi routing.
+- **Phone Fault Scanner & M-Sport Live Cockpit (`DTC` tab)** with full EN/ET descriptions and 1-tap report export.
+
+---
+
+## Installation
+
+1. **Windows Installer (ENET cable):** Download `NBT-DriveStats-Installer-v0.5.4.exe` from [Releases](https://github.com/Metsavend/nbt-drivestats/releases) and click **Install / Update**.
+2. **BMW NBT Manager / WebUI / USB:** Download `NBT-DriveStats-v0.5.4.zip` and install wirelessly via the app or WebUI.
+3. **Python / Manual ENET Install:** See [installer/INSTALL.md](installer/INSTALL.md).
+
+---
+
+## Coexistence & Safety
+- Uses **Etch ID `219`** — zero conflict with `NbtAndroidAuto` (`211`) or `myNBT Apps` (`214`).
+- Safe **A/B slot loader** (`libNbtDriveStats.so`) with 2-minute `proven` auto-rollback watchdog and USB kill-switch (`disable_drivestats.txt`).
+- All monitoring screens are **100% read-only**; only explicit user-confirmed actions (*Clear All Faults* / *Request DPF Regeneration*) send diagnostic write/routine requests.
+
+---
+
+## Verification & Building
+
+Verify the built payload offline (Python 3.10+):
 ```powershell
-python -B tests\verify_package.py --payload-only
+py -B tests\verify_package.py --payload-only
 ```
 
-To rebuild, use the QNX 6.5 x86 toolchain with the matching NBT framework link libraries and MOST reference sources. Set NBT_HMI_LIBS and NBT_MOST_REF to those directories. The local LLVM workflow additionally needs the existing development workspace pointed to by NBT_WORKSPACE_ROOT. SDKs, firmware, link libraries, private emulator images and the external toolchains are not distributed.
-
+Rebuild from source (requires QNX 6.5.0 x86 toolchain at `C:\QNX650` and NBT HMI link libraries via `NBT_HMI_LIBS` / `NBT_MOST_REF`):
 ```powershell
-python -B scripts\build_all.py
-```
-
-For the existing local development environment, the equivalent build and isolated VM tests are below. The VM tests use a private NBT baseline with simulated diagnostic replies. They are unnecessary for installing the precompiled files.
-
-```powershell
-python -B scripts\build_all.py --local
-python -B scripts\test_local_qnx.py smoke
-python -B scripts\test_local_qnx.py lookup
+py -B scripts\build_all.py
+.\installer\build_windows.ps1
 ```

@@ -1,6 +1,10 @@
-# DriveStats R5.2 installation
+# DriveStats R5.4 installation
 
-The separate R5.2 update archive contains only the two runtime files changed since R5 and R5.1. Keep the main plugin and the service together. The full installation procedure below uses the complete package for a new head unit.
+The R5.4 update archive contains the five files changed since R5.2. Keep the service, main plugin, XML, text archive and image archive together. Compared with R5.3 only the service and main plugin changed. The full installation procedure below uses the complete package for a new head unit.
+
+Open BMW X-Ray to check the xDrive tile. It appears only on a recognized controller. When parked, a zero request can give a valid Nm reading with dashes for the percentage. A request-only controller displays REQUESTED. The xDrive monitor makes no changes to the transfer case. Compatibility beyond the simulated controller replies needs checking on each vehicle.
+
+Open the DPF screen to verify the menu without requesting regeneration. The filter button is available for supported diesels. Back cancels the confirmation. A second press within the confirmation window requests a persistent engine controller change. On D94BX7A0 this can set modeled soot to 33 g. Use only for an appropriate service operation after diagnosis. The car decides when regeneration can start.
 
 Use this folder on the PC. Keep nbt_drivestats_installer.py, requirements.txt and the entire payload folder together after extraction. The payload includes the plugin, loader, service, all menu resources, startup files, legacy probe and the full bmw-dtc.bin fault dictionary.
 

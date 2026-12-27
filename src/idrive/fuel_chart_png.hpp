@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "../common/ds_valid.hpp"
+#include "ds_regen_ui.hpp"
 #include "bmw_dtc_db.hpp"
 #include "smooth_font.hpp"
 #include "xray_bg_f11.hpp"
@@ -523,6 +524,8 @@ struct EngineDashData {
     double egsOilC;
     bool udsOk;
     int regenActive;
+    int regenState;
+    int regenNotice;
     double sootG;
     double ashG;
     double dpfTempC;
@@ -617,8 +620,7 @@ static void drawDpfReading(uint8_t* rgb, int W, int H, int cx, const char* value
 
 static void drawDpfPanel(uint8_t* rgb, int W, int H, const EngineDashData& d, bool et) {
     const unsigned v = d.valid;
-    const bool regenKnown = (v & ds_valid::REGEN) != 0;
-    const bool regenerating = regenKnown && d.regenActive;
+    const int state=d.regenState;
     char buf[48];
 
     drawCard(rgb, W, H, 10, 10, 540, 96, 46, 58, 76);
@@ -634,12 +636,17 @@ static void drawDpfPanel(uint8_t* rgb, int W, int H, const EngineDashData& d, bo
     drawDpfReading(rgb, W, H, 450, buf, true);
 
     drawDpfLabel(rgb, W, H, 280, 24, et ? "REGENEREERIMINE" : "REGENERATION");
-    const char* status = !regenKnown ? "--" : regenerating
-        ? (et ? "AKTIIVNE" : "ACTIVE") : (et ? "EI TOIMU" : "INACTIVE");
-    if (regenerating) drawBox(rgb, W, H, 224, 49, 112, 33, 85, 51, 15, 235, 155, 48);
-    else drawBox(rgb, W, H, 224, 49, 112, 33, 27, 35, 46, 63, 81, 103);
-    ds_font::drawSmoothCentered(rgb, W, H, 280, 54, status, 18, regenerating ? 255 : 202,
-                                218, regenerating ? 147 : 238);
+    const char* status=ds_regen_ui::status(state,et);
+    int r=185,g=202,b=223;
+    switch (state) {
+    case ds_regen_ui::REQUESTED_STATE: r=106; g=213; b=255; break;
+    case ds_regen_ui::ACTIVE_STATE: r=92; g=237; b=178; break;
+    case ds_regen_ui::BLOCKED_STATE: r=255; g=129; b=115; break;
+    case ds_regen_ui::INTERRUPTED_STATE: r=255; g=193; b=94; break;
+    }
+    const int size=ds_font::measureText(status,18)<=118?18:12;
+    drawBox(rgb,W,H,216,49,128,33,r/7,g/7,b/7,r/2,g/2,b/2);
+    ds_font::drawSmoothCentered(rgb,W,H,280,size==18?54:58,status,size,r,g,b);
 
     /* Each field has its own validity bit. Never infer a load percentage
        or a regeneration countdown from mass, pressure or temperature. */
@@ -653,6 +660,24 @@ static void drawDpfPanel(uint8_t* rgb, int W, int H, const EngineDashData& d, bo
                              et ? "MOOTORI OLI" : "ENGINE OIL", et ? "JAHUTUS" : "COOLANT",
                              d.box == 3 ? "TCU" : "EGS", et ? "VALIS" : "OUTSIDE" };
     for (int i = 0; i < 8; ++i) {
+        if (i==4 && d.regenNotice) {
+            // Replace only the secondary temperature row, leaving pressure,
+            // regeneration status, exhaust temperature and loads visible.
+            const char* heading=ds_regen_ui::heading(d.regenNotice,et);
+            const char* detail=ds_regen_ui::detail(d.regenNotice,et);
+            const bool amber=d.regenNotice==ds_regen_ui::CONFIRM;
+            if (amber && !strcmp(d.engineName,"D94BX7A0")) {
+                heading=et?"Arvutuslik tahmamass seatakse 33 g peale"
+                          :"This request sets modeled soot to 33 g";
+                detail=et?"Taotleda regeneratsiooni? Kinnita 8 s jooksul. Loobu nupuga BACK."
+                         :"Request on-road regeneration? Press again within 8 s. Back cancels.";
+            }
+            drawCard(rgb,W,H,10,186,540,64,amber?235:60,amber?163:144,amber?46:209);
+            ds_font::drawSmoothCentered(rgb,W,H,280,193,heading,
+                    ds_font::measureText(heading,18)<=518?18:12,amber?255:116,amber?198:223,amber?98:255);
+            ds_font::drawSmoothCentered(rgb,W,H,280,222,detail,12,225,235,248);
+            break;
+        }
         const int col = i % 4;
         const int cx = 77 + col * 135;
         const int y = i < 4 ? 114 : 186;
@@ -1464,6 +1489,7 @@ struct CarXrayData {
     int family;
     int box;
     double rpm, iatC;
+    int xDrive, driveNm, drivePct;
 };
 
 static void blendRect(uint8_t* rgb, int W, int H, int x, int y, int w, int h,
@@ -1539,6 +1565,26 @@ static unsigned renderCarXrayPng(const CarXrayData& x, uint8_t* outPng, bool et 
     if (v & ds_valid::BOOST) snprintf(buf, sizeof(buf), "%.1fB", x.boostBar);
     else snprintf(buf, sizeof(buf), "--B");
     ds_font::drawSmoothCentered(rgb, W, H, 186, 151, buf, 18, 250, 185, 65);
+
+    /* Transfer case. The percentage is relative to requested torque.
+       A zero request leaves the percentage undefined. */
+    if (x.xDrive) {
+        drawSmoothGlassBox(rgb, W, H, 226, 68, 96, 65, 12, 41, 58, 211, 93, 186, 218, 210);
+        ds_font::drawSmoothCentered(rgb, W, H, 274, 72, "xDrive", 12, 164, 220, 244);
+        if (x.driveNm == -99999) strcpy(buf, "-- Nm");
+        else snprintf(buf, sizeof(buf), "%d Nm", x.driveNm);
+        const int size=ds_font::measureText(buf,18)<=88?18:12;
+        ds_font::drawSmoothCentered(rgb, W, H, 274, size==18?87:91, buf, size, 245, 250, 255);
+        if (x.xDrive==2) {
+            strcpy(buf,et?"SOOVITUD":"REQUESTED");
+        } else {
+            const char* ref=et?"SIHIST":"OF REQ";
+            if (x.drivePct<0 || x.driveNm==-99999) snprintf(buf,sizeof(buf),"--%% %s",ref);
+            else snprintf(buf,sizeof(buf),"%d%% %s",x.drivePct,ref);
+            if (ds_font::measureText(buf,12)>90) snprintf(buf,sizeof(buf),"%d%%",x.drivePct);
+        }
+        ds_font::drawSmoothCentered(rgb, W, H, 274, 111, buf, 12, 111, 219, 255);
+    }
 
     /* 3. Center Underbody: DPF soot or RPM */
     const bool diesel = x.family == 1;

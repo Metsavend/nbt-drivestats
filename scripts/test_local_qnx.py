@@ -30,6 +30,9 @@ SMOKE = r"""
 #include "../../tests/d70_qnx.hpp"
 #include "dpf_timing.hpp"
 #include "profile_worker.hpp"
+#include "../../tests/dpf_request_qnx.hpp"
+#include "../../tests/xdrive_qnx.hpp"
+#include "xdrive_ui.hpp"
 static int check_exit(pid_t pid, int expected) {
     int status;
     if (pid < 0 || waitpid(pid, &status, 0) != pid) {
@@ -58,6 +61,9 @@ int main(void) {
     if (!d70_test::run()) return 10;
     if (!dpf_timing_test::run()) return 11;
     if (!profile_request_test::run()) return 12;
+    if (!dpf_test::run()) return 13;
+    if (!xdrive_test::run()) return 14;
+    if (!xdrive_ui_test::run()) return 15;
     pid=spawn(worker[0],0,NULL,NULL,worker,environ);
     if (pid < 0) { printf("DS_SPAWN_FAIL %s\n", strerror(errno)); return 4; }
     for (i=0;i<80;i++) {
@@ -95,6 +101,19 @@ def prepare_clear_ui():
     template = (ROOT / "tests/clear_ui_qnx.hpp").read_text(encoding="utf-8")
     text = template.replace("// CLEAR_UI_PRODUCTION_HANDLERS", "\n".join(fragments))
     (TEST / "ds_clear_ui.hpp").write_text(text, encoding="utf-8")
+    ui=(ROOT/"tests/xdrive_ui_qnx.hpp").read_text(encoding="utf-8")
+    for marker,begin,end in [
+        ("PARSER", "struct XDriveReading {", "/* A short RAM-only lease"),
+        ("FRESHNESS", "if (xdriveValues!=1) g_xdrive.reset();", "parseTelemetrySnapshot();")
+    ]:
+        start=plugin.index(begin)
+        ui=ui.replace("// INSERT_XDRIVE_"+marker,plugin[start:plugin.index(end,start)])
+    start=plugin.index('else if (xray && strncmp(line, "xdrive=",')
+    ui=ui.replace("// INSERT_XDRIVE_LINES",plugin[start:plugin.index('else if (strncmp(line, "perf_raw=',start)])
+    svc=(ROOT/"src/engine/nbt_drivestats_svc.cpp").read_text(encoding="utf-8")
+    start=svc.index("const xdrive::Reading& r=g_drive.sample;")
+    ui=ui.replace("// INSERT_XDRIVE_OUTPUT",svc[start:svc.index("\n    }",start)])
+    (TEST/"xdrive_ui.hpp").write_text(ui,encoding="utf-8")
 
 def run_test(test, db):
     sys.path.insert(0, str(WORK / "nbt-backup-emulator"))
@@ -114,7 +133,7 @@ def run_test(test, db):
         compile_local(TEST)
         prepare_clear_ui()
         svc=(ROOT/"src/engine/nbt_drivestats_svc.cpp").read_text(encoding="utf-8")
-        body=svc[svc.index("static bool pollDpfView("):svc.index("static void pollUds(")]
+        body=svc[svc.index("static bool pollDpfView("):svc.index("static dpf_service::Status g_filter")]
         fixture=(ROOT/"tests/dpf_timing_qnx.hpp").read_text(encoding="utf-8")
         (TEST/"dpf_timing.hpp").write_text(fixture.replace("// INSERT_DPF_POLL",body),encoding="utf-8")
         body=svc[svc.index("struct UdsData {"):svc.index("static ds_dpf::View pageRequest(")]
@@ -130,6 +149,10 @@ def run_test(test, db):
                      "--expect", "DS_DPF_TIME_OK",
                      "--expect", "DS_PROFILE_REQUESTS_OK",
                      "--expect", "DS_BOOST_OK",
+                     "--expect", "DS_REGEN_UI_OK",
+                     "--expect", "DS_REGEN_OK",
+                     "--expect", "DS_XDRIVE_OK",
+                     "--expect", "DS_XDRIVE_UI_OK",
                      "--expect", "DS_CLEAR_UI_OK",
                      "--expect", "ERROR: No HSFZ gateway reachable."])
     else:

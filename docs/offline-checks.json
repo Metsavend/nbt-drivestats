@@ -17,6 +17,10 @@
     "DS_DPF_TIME_OK": true,
     "DS_PROFILE_REQUESTS_OK": true,
     "DS_BOOST_OK": true,
+    "DS_REGEN_UI_OK": true,
+    "DS_REGEN_OK": true,
+    "DS_XDRIVE_OK": true,
+    "DS_XDRIVE_UI_OK": true,
     "DS_CLEAR_UI_OK": true,
     "ERROR: No HSFZ gateway reachable.": true,
     "source_backup_profile_unchanged": true,
@@ -24,7 +28,38 @@
     "supplemental_libraries_unchanged": true,
     "no_physical_interfaces": true
   },
+  "difference_from_R53_excluding_archive_metadata": [
+    "installer/payload/slot/libNbtDriveStatsMain.so",
+    "installer/payload/slot/nbt_drivestats_svc"
+  ],
   "physical_test": false,
+  "xdrive_test": {
+    "controller_address": "19",
+    "type": "simulated read-only replies",
+    "profiles": [
+      "LMV_01",
+      "LMV_F45",
+      "LMV_G11",
+      "LMV_G70",
+      "LMV_U06"
+    ],
+    "target_only": "LMV_U06",
+    "period_ms_target": 500,
+    "max_span_ms": 350,
+    "max_age_ms": 2000,
+    "note": "The application and validity codes for controllers other than LMV_01 are provisional. Individual hardware testing required."
+  },
+  "regen_test": {
+    "diesel_identifiers": 22,
+    "engine_profiles": 7,
+    "transport": "simulated",
+    "timing_counters_removed": true,
+    "action": 32,
+    "buttons": [
+      317,
+      980
+    ]
+  },
   "catalog_sha256": "a4bb282c9a6a2ad40b3379b90d6a8ad9d4bc36b9b933425d53e671cffeefa31a",
   "DPF_clock_60_seconds": {
     "pressure": 120,
@@ -32,15 +67,18 @@
     "excluded_requests": 0,
     "timing_errors": 0
   },
-  "difference_from_R5_excluding_archive_metadata": [
+  "difference_from_R52_excluding_archive_metadata": [
     "installer/payload/slot/libNbtDriveStatsMain.so",
-    "installer/payload/slot/nbt_drivestats_svc"
+    "installer/payload/slot/nbt_drivestats_svc",
+    "installer/payload/slot/NbtDriveStats.xml",
+    "installer/payload/slot/NbtDriveStats_ALL_Texts.zip",
+    "installer/payload/slot/NbtDriveStats_ALL_Images.zip"
   ],
   "simulated_group_times": [
     "DPF_SLOW ms=221 pressure=120 temp=30 gear=40 box=20 excluded_requests=0",
     "DPF_SLOW ms=240 pressure=120 temp=30 gear=40 box=20 excluded_requests=0",
-    "DPF_SLOW ms=300 pressure=108 temp=27 gear=35 box=18 excluded_requests=0",
-    "DPF_SLOW ms=450 pressure=85 temp=22 gear=28 box=14 excluded_requests=0"
+    "DPF_SLOW ms=300 pressure=102 temp=26 gear=34 box=17 excluded_requests=0",
+    "DPF_SLOW ms=450 pressure=74 temp=19 gear=24 box=12 excluded_requests=0"
   ],
   "simulated_boost_60s": [
     "BOOST_60S view=2 per_exchange=60 requests=300 setups=54 max_gap_ms=200",
@@ -51,6 +89,7 @@
   "view_codes": {
     "2": "Gauges",
     "3": "M-Grid",
-    "4": "Trace"
+    "4": "Trace",
+    "5": "X-Ray"
   }
 }

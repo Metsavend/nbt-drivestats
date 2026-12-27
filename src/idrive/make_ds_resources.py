@@ -20,8 +20,8 @@ def _png_rgba(w, h, rgba):
 
 
 def _make_toolbar_icons():
-    """Generate 4 crisp BMW-style white-on-transparent 48x48 RGBA toolbar icons:
-    1=Next (>), 2=Prev (<), 3=Refresh (circular arrow), 4=Speed/Rate (lightning bolt).
+    """Generate six white-on-transparent 48x48 RGBA toolbar icons:
+    Next, previous, refresh, speed, interval and particulate filter.
     """
     W = H = 48
 
@@ -93,7 +93,17 @@ def _make_toolbar_icons():
             cov(abs(math.hypot(x - 33.5, y - 31.0) - 5.5), 2.0),
         )
     icon_interval = render(fn_interval)
-    return {1: icon_next, 2: icon_prev, 3: icon_refresh, 4: icon_rate, 5: icon_interval}
+    # 6: Particulate filter with inlet, outlet and a dotted ceramic core.
+    def fn_filter(x, y):
+        ax, ay = abs(x - 24), abs(y - 24)
+        edge = max(ax - 10.5, ay - 12)
+        body = cov(abs(edge), 1.55)
+        pipe = cov(dist_seg(ax, ay, 11, 4, 18, 4), 1.45)
+        dots = cov(math.hypot(abs(ax - 3), min(ay, abs(ay - 6))), 1.6)
+        return max(body, pipe, dots)
+
+    return {1: icon_next, 2: icon_prev, 3: icon_refresh, 4: icon_rate,
+            5: icon_interval, 6: render(fn_filter)}
 
 
 def build_resources(out_dir):
@@ -128,6 +138,10 @@ def build_resources(out_dir):
         300: "Engine & Gearbox",
         301: "Engine & DPF",
         307: "Refresh UDS Now",
+        330: "Request DPF regeneration",
+        331: "Press again to confirm the request",
+        332: "Checking request...",
+        333: "DPF request unavailable",
         400: "Performance Timer",
         401: "Reset Best Times",
         500: "Sport & Turbo",
@@ -167,6 +181,10 @@ def build_resources(out_dir):
         1300: "Mootor ja käigukast",
         1301: "Mootor ja DPF",
         1307: "Uuenda andmeid kohe",
+        1330: "Taotle DPF-i regeneratsiooni",
+        1331: "Taotluse kinnitamiseks vajuta uuesti",
+        1332: "Kontrollin taotlust...",
+        1333: "DPF-i taotlus pole saadaval",
         1400: "Kiirendustaimer",
         1401: "Nulli parimad ajad",
         1500: "Sport ja Turbo",

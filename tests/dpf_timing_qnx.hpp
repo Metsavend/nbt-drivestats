@@ -9,7 +9,6 @@ static int pressure, tempCount, stale, unexpected, gearbox, gear;
 static long long nowMs() { return t; }
 struct UdsData {
     power::Cache readings;
-    ds_dpf::Timing timing;
     unsigned valid;
     double egsOilC;
 };
@@ -41,7 +40,7 @@ static bool slowRun(int latency) {
         t=c.due;
         Job job=c.job();
         if (pollDpfView(-1,u,c)) ++gear;
-        c.advance(t+(job==IDLE?0:latency));
+        c.advance(t+(job==IDLE && !c.statusSlot()?0:latency));
         if (c.due<=t) return false;
     }
     printf("DPF_SLOW ms=%d pressure=%d temp=%d gear=%d box=%d excluded_requests=%d\n",
@@ -57,19 +56,18 @@ static bool run() {
     if (focus(50,0)!=GAUGES || focus(95,1)!=GAUGES || focus(95,7)!=GRID || focus(95,8)!=TRACE ||
         focus(30,8)!=DPF || focus(95,3)!=DPF || focus(70,7)!=NORMAL || focus(0,1)!=NORMAL) return false;
     Clock c={}; UdsData u={}; c.start(1000);
+    unsigned status=0;
     for (unsigned i=0;i<240;++i) {
         t=c.due;
+        if (c.statusSlot()) {
+            if (c.job()!=IDLE || t!=1250+2000LL*status) return false;
+            ++status;
+        }
         pollDpfView(-1,u,c);
         c.advance(t+20+(i*83u)%154u);
     }
     printf("DPF_60S hPa=%d temp=%d excluded_requests=%d timing_errors=%d\n",pressure,tempCount,unexpected,stale);
-    if (pressure!=120 || tempCount!=30 || unexpected || stale || c.due!=61000 ||
-        u.timing.valid!=120 || u.timing.missed || u.timing.meanPeriod()!=500) return false;
-    Timing m={};
-    m.sample(1000,1117,0); m.sample(1500,1117,1117); m.sample(2000,2211,1117);
-    if (m.valid!=2 || m.missed!=1 || m.meanPeriod()!=1000 || m.mean()!=164 || m.maximum!=211) return false;
-    m.reset();
-    if (m.valid || m.missed || m.meanPeriod() || m.maximum || m.mean()) return false;
+    if (pressure!=120 || tempCount!=30 || status!=30 || unexpected || stale || c.due!=61000) return false;
     c.start(1000); c.advance(1350);
     if (c.due!=1360 || c.job()!=IDLE) return false;
     c.advance(6000);

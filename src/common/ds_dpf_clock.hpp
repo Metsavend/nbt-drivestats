@@ -3,8 +3,9 @@
 namespace ds_dpf {
 static const char kPage[]="/fs/ram3/nbt-ds-dpf.view";
 enum { STEP_MS=250, PRESSURE_MS=500, EXHAUST_MS=2000, BOOST_MS=200, LEASE_MS=3500 };
-enum View { NORMAL, DPF, GAUGES, GRID, TRACE };
+enum View { NORMAL, DPF, GAUGES, GRID, TRACE, XRAY };
 inline View focus(unsigned page,int tab) {
+    if (page==90u || (page==95u && tab==0)) return XRAY;
     if (page==30u || (page==95u && tab==3)) return DPF;
     if (page==50u || (page==95u && tab==1)) return GAUGES;
     if (page==95u && tab==7) return GRID;
@@ -19,28 +20,6 @@ inline bool live(long long stamp,long long now) {
     return stamp>0 && now>=stamp && now-stamp<LEASE_MS;
 }
 
-// Volatile counters for this page visit only. The duration ends when
-// the measurement is accepted. Period measures successful request starts.
-struct Timing {
-    long long previous,elapsed,period,sum,periodSum,maximum;
-    unsigned valid,missed;
-    void reset() {
-        previous=elapsed=period=sum=periodSum=maximum=0;
-        valid=missed=0;
-    }
-    void sample(long long start,long long end,long long prior) {
-        if (end<=prior || end<start) { ++missed; return; }
-        elapsed=end-start;
-        sum+=elapsed;
-        if (elapsed>maximum) maximum=elapsed;
-        if (valid) { period=start-previous; periodSum+=period; }
-        previous=start;
-        ++valid;
-    }
-    long long mean() const { return valid ? sum/valid : 0; }
-    long long meanPeriod() const { return valid>1 ? periodSum/(valid-1) : 0; }
-};
-
 /* One diagnostic group at a time. Every pressure slot has a companion
  * slot. Keep it even if the previous measurement finishes late, otherwise
  * three consecutive request/reply exchanges can starve the companion. */
@@ -51,6 +30,7 @@ struct Clock {
     unsigned companion;
     unsigned other;
     void start(long long now) { due=pressureDue=now; tick=companion=other=0; }
+    bool statusSlot() const { return tick%8==1; }
     Job job() const {
         if (tick%8==0) return PRESSURE_TEMP;
         if (tick%2==0) return PRESSURE_AUX;

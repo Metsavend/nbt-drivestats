@@ -11,6 +11,7 @@
 #include "ds_fault_text.hpp"
 #include "../common/ds_clear.hpp"
 #include "../common/ds_dpf_clock.hpp"
+#include "../common/ds_regen.hpp"
 #include "../common/ds_valid.hpp"
 #include "ds_speedlock.hpp"
 #include <fcntl.h>
@@ -213,6 +214,7 @@ static bool jsonNumber(const char* json, const char* key, double& out) {
 
 struct CdsState {
     bool haveSpeed;
+    long long speedStamp, tankStamp;
     unsigned valid;
     double speed;
     int haveCons;
@@ -226,6 +228,10 @@ struct CdsState {
 };
 
 static CdsState g_cds;
+static ds_regen_ui::Button g_regen;
+static int g_regenState=ds_regen_ui::UNKNOWN_STATE;
+static bool g_regenProfile=false;
+static unsigned g_regenLocation=0, g_regenText=0;
 static bmw::PluginApp* g_app = NULL;
 static bool g_interval10 = false;
 static bool g_langEt = false;
@@ -254,9 +260,10 @@ static void writeCdsFile() {
     FILE* f = fopen(kCdsTmp, "w");
     if (!f) return;
     if (g_cds.haveSpeed) fprintf(f, "speed=%.2f\n", g_cds.speed);
+    fprintf(f, "speed_stamp=%lld\ntank_stamp=%lld\n", g_cds.speedStamp, g_cds.tankStamp);
     fprintf(f,"cds_valid=%u\n", g_cds.valid);
     if (g_cds.haveCons) fprintf(f, "cons=%u\n", g_cds.cons);
-    fprintf(f, "avg1=%.2f\nrange=%.1f\ntank=%.1f\ncoolant=%.1f\noil=%.1f\next=%.1f\n",
+    fprintf(f, "avg1=%.2f\nrange=%.1f\ntank=%.4f\ncoolant=%.1f\noil=%.1f\next=%.1f\n",
             g_cds.avg1, g_cds.range, g_cds.tank, g_cds.coolant, g_cds.oil, g_cds.ext);
     fclose(f);
     chmod(kCdsTmp, 0644);
@@ -274,10 +281,11 @@ static void sendCmd(const char* cmd) {
 static bool onSpeed(void*, const bmw::BasicString<unsigned short>& v) {
     char b[128]; cdsToAscii(v, b, sizeof(b));
     double x = 0;
-    if (jsonNumber(b, "\"speedActual\"", x)) {
-        g_cds.haveSpeed = x>=0.0 && x<500.0;
-        g_cds.speed = x; writeCdsFile();
-    }
+    g_cds.haveSpeed = jsonNumber(b, "\"speedActual\"", x) && x>=0.0 && x<500.0;
+    g_cds.speed = g_cds.haveSpeed ? x : 0;
+    g_cds.speedStamp = g_cds.haveSpeed ? nowMs() : 0;
+    if (!g_cds.haveSpeed || g_cds.speed!=0.0) g_regen.cancel();
+    writeCdsFile();
     return true;
 }
 
@@ -299,7 +307,9 @@ static bool onFuel(void*, const bmw::BasicString<unsigned short>& v) {
     char b[160]; cdsToAscii(v, b, sizeof(b));
     double x = 0;
     if (jsonNumber(b, "\"range\"", x)) g_cds.range = x;
-    if (jsonNumber(b, "\"tanklevel\"", x)) g_cds.tank = x;
+    const bool validTank = jsonNumber(b, "\"tanklevel\"", x) && x>=0.0 && x<=150.0;
+    g_cds.tank = validTank ? x : 0;
+    g_cds.tankStamp = validTank ? nowMs() : 0;
     writeCdsFile();
     return true;
 }
@@ -398,12 +408,54 @@ static int g_fsPage = 0; /* 0=X-Ray, 1=Sport, 2=Fuel, 3=Engine, 4=Perf, 5=Inj, 6
 static int g_pollMs = 1000;
 static const unsigned kFsState = 95u;
 
+// The worker publishes either an actual/ratio pair or a requested torque
+// alone. Missing measurements use sentinels, missing support hides the tile.
+struct XDriveReading {
+    int supported,nm,pct;
+    void invalidate() { nm=-99999; pct=-1; }
+    void reset() { supported=0; invalidate(); }
+    static long long timestamp(const char* raw) {
+        long long ms=0;
+        // Decimal milliseconds in CLOCK_MONOTONIC, the same clock as nowMs().
+        for (int i=0;raw[i];++i) {
+            if (i>=18 || raw[i]<'0' || raw[i]>'9') return 0;
+            ms=ms*10+(raw[i]-'0');
+        }
+        return ms;
+    }
+    void parse(const char* line,bool requestOnly) {
+        reset();
+        if (!line || !*line || strspn(line,"+-0123456789,")!=strlen(line)) return;
+        char* end=NULL;
+        const long torque=strtol(line,&end,10);
+        if (end==line || torque < -99999 || torque > 99999) return;
+        if (requestOnly) {
+            if (*end) return;
+            supported=2;
+            nm=(int)torque;
+            return;
+        }
+        if (*end!=',') return;
+        const char* percent=end+1;
+        const long ratio=strtol(percent,&end,10);
+        if (end==percent || *end || ratio < -1 || ratio > 9999999) return;
+        supported=1;
+        nm=(int)torque;
+        pct=nm==-99999?-1:(int)ratio;
+    }
+};
+static XDriveReading g_xdrive={0,-99999,-1};
+static long long g_xrayEntered=0;
+
 /* A short RAM-only lease lets the service notice tab switches without
  * competing with scan, rate or reset commands. Expire if HMI goes away. */
 static long long g_dpfStamp=0;
 static ds_dpf::View g_lastView=ds_dpf::NORMAL;
 static ds_dpf::View updateDpfFocus(long long now) {
     const ds_dpf::View view=ds_dpf::focus(g_activePage,g_fsPage);
+    // The toolbar can redraw synchronously before refreshModels runs.
+    if (view!=ds_dpf::XRAY) { g_xrayEntered=0; g_xdrive.reset(); }
+    else if (!g_xrayEntered || now<g_xrayEntered) { g_xrayEntered=now; g_xdrive.reset(); }
     if (view!=ds_dpf::NORMAL && (view!=g_lastView || !g_dpfStamp || now-g_dpfStamp>=1000)) {
         char stamp[48]; snprintf(stamp,sizeof(stamp),"%lld %d\n",now,(int)view);
         if (ds_clear::publish(ds_dpf::kPage,stamp)) { g_dpfStamp=now; g_lastView=view; }
@@ -664,9 +716,11 @@ static void parseTelemetrySnapshot() {
     parseEngRaw(g_rawEng, d);
     parseEgsRaw(g_rawEgs, d);
     parseProfileRaw(g_rawProfile, d);
+    if (d.family==1) d.regenState=g_regenState;
     if (!(d.valid & ds_valid::GEAR)) d.egsGear[0] = d.egsLockup[0] = '\0';
     if (d.family != g_curEd.family || d.box != g_curEd.box ||
         strcmp(d.engineName, g_curEd.engineName) || strcmp(d.gearboxName, g_curEd.gearboxName)) {
+        g_regen.cancel();
         memset(&g_wt, 0, sizeof(g_wt));
         g_traceTick = 0;
         g_plottedBoost=0;
@@ -691,6 +745,9 @@ static void parseTelemetrySnapshot() {
 
 static void fillXray(ds_chart::CarXrayData& xd) {
     memset(&xd, 0, sizeof(xd));
+    xd.xDrive = g_xdrive.supported;
+    xd.driveNm = g_xdrive.nm;
+    xd.drivePct = g_xdrive.pct;
     xd.valid = g_curEd.valid | g_curBd.valid;
     xd.family = g_curEd.family;
     xd.box = g_curEd.box;
@@ -726,7 +783,7 @@ static bool sendPageImage(int slot, bool force) {
         pngLen = ds_chart::renderFuelChartPng(g_curBars, g_interval10, g_pngBuf);
         break;
     case 1: // Engine
-        snprintf(key, sizeof(key), "1:%d:%u:%s:%s:%s", g_langEt ? 1 : 0, g_curEd.valid, g_rawEng, g_rawEgs, g_rawProfile);
+        snprintf(key, sizeof(key), "1:%d:%d:%d:%u:%s:%s:%s", g_langEt ? 1 : 0, g_curEd.regenState, g_curEd.regenNotice, g_curEd.valid, g_rawEng, g_rawEgs, g_rawProfile);
         if (!force && g_lastRenderedSlot == slot && strcmp(key, g_lastRenderedKey) == 0) return false;
         pngLen = ds_chart::renderEngineDpfPng(g_curEd, g_pngBuf, g_langEt);
         break;
@@ -760,8 +817,8 @@ static bool sendPageImage(int slot, bool force) {
     case 7: { // Car X-Ray
         ds_chart::CarXrayData xd;
         fillXray(xd);
-        snprintf(key, sizeof(key), "7:%u:%d:%s:%s:%.0f,%.0f,%.0f,%.0f,%.0f,%.0f,%d,%.1f,%.0f,%.1f,%.0f,%.2f,%.2f",
-                 xd.valid, g_langEt ? 1 : 0, g_rawProfile, g_rawEgs,
+        snprintf(key, sizeof(key), "7:%d,%d,%d:%u:%d:%s:%s:%.0f,%.0f,%.0f,%.0f,%.0f,%.0f,%d,%.1f,%.0f,%.1f,%.0f,%.2f,%.2f",
+                 xd.xDrive, xd.driveNm, xd.drivePct, xd.valid, g_langEt ? 1 : 0, g_rawProfile, g_rawEgs,
                  xd.coolantC, xd.oilC, xd.egsOilC, xd.extC, xd.sootG, xd.dpfTempC,
                  xd.regenActive, xd.boostBar, xd.socPct, xd.battV, xd.rangeKm, xd.gLong, xd.maxG);
         if (!force && g_lastRenderedSlot == slot && strcmp(key, g_lastRenderedKey) == 0) return false;
@@ -792,9 +849,10 @@ static bool sendFullscreenImage(bool force) {
     const char* parts[]={g_rawEng,g_rawBars,g_rawPerf,g_rawBatt,g_rawInj,g_rawSport,
                         g_rawProfile,g_rawEgs};
     for (unsigned i=0;i<sizeof(parts)/sizeof(parts[0]);++i) hash=fnvStr(fnvStr(hash,parts[i]),"|");
-    snprintf(key, sizeof(key), "FS:%d:%d:%d:%.0f:%.0f:%u:%d:%d",
+    snprintf(key, sizeof(key), "FS:%d:%d:%d:%.0f:%.0f:%u:%d:%d:%d,%d,%d",
              g_fsPage, g_langEt ? 1 : 0, g_pollMs, g_cds.speed, g_cds.range, hash, (int)g_interval10,
-             innerSlot == 9 ? g_traceTick : 0);
+             innerSlot == 9 ? g_traceTick : innerSlot == 1 ? g_curEd.regenNotice*10 + g_curEd.regenState : 0,
+             g_xdrive.supported,g_xdrive.nm,g_xdrive.pct);
     if (!force && g_lastRenderedSlot == 95 && strcmp(key, g_lastRenderedKey) == 0) return false;
 
     /* Cache just the RGB card. Encode only the final fullscreen image. */
@@ -1013,6 +1071,72 @@ static void applyPowertrainTexts(bool force) {
     last = key;
 }
 
+static unsigned regenLocation() {
+    if (g_curEd.family!=1 || !ds_dpf::visible(g_activePage,g_fsPage)) return 0;
+    return g_activePage==kFsState?980u:317u;
+}
+
+static int regenBlock() {
+    if (!g_regenProfile) return ds_regen_ui::UNSUPPORTED;
+    if (!g_curEd.udsOk || !g_curEd.engineName[0] || !g_cds.haveSpeed || !g_cds.speedStamp)
+        return ds_regen_ui::STALE;
+    if (g_cds.speed!=0.0) return ds_regen_ui::NOT_PARKED;
+    if (g_curEd.regenState==ds_regen_ui::ACTIVE_STATE ||
+        ((g_curEd.valid & ds_valid::REGEN) && g_curEd.regenActive))
+        return ds_regen_ui::ACTIVE;
+    if (g_curEd.regenState==ds_regen_ui::BLOCKED_STATE) return ds_regen_ui::BLOCKED;
+    if (g_curEd.regenState==ds_regen_ui::REQUESTED_STATE) return ds_regen_ui::WAITING;
+    return 0;
+}
+
+static int regenOutcome(int status) {
+    switch (status) {
+    case ds_regen::NONE: case ds_regen::QUEUED: return 0;
+    case ds_regen::ACCEPTED: return ds_regen_ui::ACCEPTED;
+    case ds_regen::REJECTED: return ds_regen_ui::REJECTED;
+    case ds_regen::BLOCKED: return ds_regen_ui::BLOCKED;
+    case ds_regen::ACTIVE: return ds_regen_ui::ACTIVE;
+    case ds_regen::UNSUPPORTED: return ds_regen_ui::UNSUPPORTED;
+    case ds_regen::NOT_PARKED: return ds_regen_ui::NOT_PARKED;
+    case ds_regen::STALE: return ds_regen_ui::STALE;
+    case ds_regen::FAULT: return ds_regen_ui::FAULT;
+    case ds_regen::UNAVAILABLE: return ds_regen_ui::UNAVAILABLE;
+    case ds_regen::LOW_FUEL: return ds_regen_ui::LOW_FUEL;
+    case ds_regen::WAITING: return ds_regen_ui::WAITING;
+    default: return ds_regen_ui::UNKNOWN;
+    }
+}
+
+static void refreshRegen(bool force) {
+    const unsigned location=regenLocation();
+    const long long now=nowMs();
+    if (g_regen.sentAt) {
+        int done=regenOutcome(ds_regen::readResult(g_regen.sentAt));
+        if (done) g_regen.finish(now,done);
+    }
+    g_regen.tick(now,location!=0,regenBlock());
+    g_curEd.regenNotice=location?g_regen.notice():0;
+    if (location!=g_regenLocation) {
+        // Property 3 is RHMI visibility. Keep five icons in the toolbar.
+        // The fuel interval remains accessible through Options on this tab.
+        static bmw::Parcel yes(true), no(false);
+        if (g_regenLocation) g_app->setProperty(g_regenLocation,3u,no);
+        if (location==980u) g_app->setProperty(979u,3u,no);
+        if (location) g_app->setProperty(location,3u,yes);
+        if (g_regenLocation==980u) g_app->setProperty(979u,3u,yes);
+        g_regenLocation=location;
+    }
+    if (!location) return;
+    unsigned text=(g_langEt?1000u:0u)+(g_regen.sentAt?ds_regen_ui::PENDING:
+                  g_regen.armedAt?ds_regen_ui::CONFIRM:
+                  g_regenProfile?ds_regen_ui::REQUEST:ds_regen_ui::UNSUPPORTED);
+    if (force || text!=g_regenText) {
+        bmw::TextID t(text);
+        g_app->updateModel(330u,t);
+        g_regenText=text;
+    }
+}
+
 static void refreshModels(bool forceChart = false) {
     if (!g_app) return;
     g_app->updateModel(109u, g_langEt);
@@ -1020,7 +1144,13 @@ static void refreshModels(bool forceChart = false) {
 
     g_rawEng[0] = g_rawEgs[0] = g_rawProfile[0] = '\0';
     g_rawInj[0] = g_rawSport[0] = g_rawBatt[0] = '\0';
+    g_xdrive.reset();
+    const bool xray=ds_dpf::focus(g_activePage,g_fsPage)==ds_dpf::XRAY;
+    long long xdriveStamp=0;
+    unsigned xdriveValues=0, xdriveStamps=0;
     g_boostStamp=0;
+    g_regenProfile=false;
+    g_regenState=ds_regen_ui::UNKNOWN_STATE;
     FILE* f = fopen(kStateFile, "r");
     if (!f) {
         g_app->updateModel(103, "Drive Stats service starting...");
@@ -1050,6 +1180,18 @@ static void refreshModels(bool forceChart = false) {
             else if (strncmp(line, "profile_raw=", 12) == 0) {
                 snprintf(g_rawProfile, sizeof(g_rawProfile), "%s", line + 12);
             }
+            else if (xray && strncmp(line, "xdrive=", 7)==0) {
+                ++xdriveValues;
+                g_xdrive.parse(line+7,false);
+            }
+            else if (xray && strncmp(line, "xdrive_req=", 11)==0) {
+                ++xdriveValues;
+                g_xdrive.parse(line+11,true);
+            }
+            else if (xray && strncmp(line, "xdrive_sample_ms=", 17)==0) {
+                ++xdriveStamps;
+                xdriveStamp=XDriveReading::timestamp(line+17);
+            }
             else if (strncmp(line, "perf_raw=", 9) == 0) {
                 snprintf(g_rawPerf, sizeof(g_rawPerf), "%s", line + 9);
                 parsePerfRaw(g_rawPerf, g_curPd);
@@ -1067,6 +1209,9 @@ static void refreshModels(bool forceChart = false) {
                 snprintf(g_rawDtc, sizeof(g_rawDtc), "%s", line + 8);
                 parseDtcRaw(g_rawDtc, g_curDd);
             }
+            else if (strcmp(line, "regen_profile=1")==0) g_regenProfile=true;
+            else if (strncmp(line, "regen_state=", 12)==0 && line[12]>='0' && line[12]<='5' && !line[13])
+                g_regenState=line[12]-'0';
             else if (strncmp(line, "boost_sample_ms=", 16) == 0) {
                 sscanf(line+16,"%lld",&g_boostStamp);
             }
@@ -1078,8 +1223,16 @@ static void refreshModels(bool forceChart = false) {
         fclose(f);
     }
 
+    if (xdriveValues!=1) g_xdrive.reset();
+    else if (g_xdrive.supported) {
+        const long long now=nowMs();
+        if (xdriveStamps!=1 || !g_xrayEntered || xdriveStamp<g_xrayEntered ||
+            xdriveStamp>now || now-xdriveStamp>2000)
+            g_xdrive.invalidate();
+    }
     parseTelemetrySnapshot();
     applyPowertrainTexts(false);
+    refreshRegen(forceChart);
     recordLiveTraces();
 
     /* Render ONLY the currently active page into the single shared raImageModel (210). */
@@ -1100,6 +1253,7 @@ template<unsigned PAGE>
 static bool onPageFocus(void*, const bmw::Parcel& p) {
     bool focused = false;
     p.readBool(focused);
+    if ((focused && g_activePage!=PAGE) || (!focused && g_activePage==PAGE)) g_regen.cancel();
     if ((PAGE==80u && !focused) || (PAGE!=80u && focused)) g_armedAt=0;
     if (focused) {
         g_activePage = PAGE;
@@ -1116,6 +1270,7 @@ static bool onPageFocus(void*, const bmw::Parcel& p) {
 
 template<int FSPAGE>
 static bool onOpenFsTab(void*, const bmw::Parcel&) {
+    g_regen.cancel();
     g_fsPage = FSPAGE;
     updateDpfFocus(nowMs());
     g_lastRenderedSlot = -1;
@@ -1124,20 +1279,25 @@ static bool onOpenFsTab(void*, const bmw::Parcel&) {
 }
 
 static bool onFsNext(void*, const bmw::Parcel&) {
+    g_regen.cancel();
     g_fsPage = (g_fsPage + 1) % 9;
     updateDpfFocus(nowMs());
+    refreshRegen(false);
     sendFullscreenImage(true);
     return true;
 }
 
 static bool onFsPrev(void*, const bmw::Parcel&) {
+    g_regen.cancel();
     g_fsPage = (g_fsPage + 8) % 9;
     updateDpfFocus(nowMs());
+    refreshRegen(false);
     sendFullscreenImage(true);
     return true;
 }
 
 static bool onToggleTurbo(void*, const bmw::Parcel&) {
+    g_regen.cancel();
     g_rateIdx = (g_rateIdx + 1) % 4;
     saveRate();
     applyRateText();
@@ -1174,22 +1334,35 @@ static bool onToggleLang(void*, const bmw::Parcel&) {
 }
 
 static bool onToggleInterval(void*, const bmw::Parcel&) {
+    g_regen.cancel();
     g_interval10 = !g_interval10;
     refreshModels(true);
     return true;
 }
 
 static bool onResetHistory(void*, const bmw::Parcel&) {
+    g_regen.cancel();
     sendCmd(g_interval10 ? "reset10" : "reset1");
     return true;
 }
 
 static bool onRefreshUds(void*, const bmw::Parcel&) {
+    g_regen.cancel();
     sendCmd("poll");
     return true;
 }
 
+static bool onRegen(void*, const bmw::Parcel&) {
+    if (!g_app || !regenLocation() || regenLocation()!=g_regenLocation) return true;
+    const long long now=nowMs();
+    if (g_regen.press(now,true,regenBlock()) && !ds_regen::publish(now))
+        g_regen.finish(now,ds_regen_ui::UNAVAILABLE);
+    refreshModels(true);
+    return true;
+}
+
 static bool onResetPerf(void*, const bmw::Parcel&) {
+    g_regen.cancel();
     sendCmd("reset_perf");
     return true;
 }
@@ -1314,9 +1487,11 @@ public:
         refreshModels();
         unsigned nextMs = (g_activePage != 0u) ? (unsigned)kRateMs[g_rateIdx] : 1000u;
         if (view!=ds_dpf::NORMAL) {
-            const int period=ds_dpf::fast(view)?ds_dpf::BOOST_MS:ds_dpf::STEP_MS;
+            // X-Ray uses the same 250 ms redraw cadence as the DPF view.
+            const bool boost=view!=ds_dpf::XRAY && ds_dpf::fast(view);
+            const int period=boost?ds_dpf::BOOST_MS:ds_dpf::STEP_MS;
             long long remaining=period-(nowMs()-before);
-            if (ds_dpf::fast(view) && g_waitForSample && before-g_boostStamp<500) remaining=40;
+            if (boost && g_waitForSample && before-g_boostStamp<500) remaining=40;
             nextMs=remaining>30 ? (unsigned)remaining : 30u;
         }
         g_app->post(this, nextMs);
@@ -1334,6 +1509,9 @@ struct PluginAppInfo {
 
 static void* createApp(void* disp, const char* name, const void* b1, const void* b2) {
     memset(&g_cds, 0, sizeof(g_cds));
+    memset(&g_regen,0,sizeof(g_regen));
+    g_regenProfile=false;
+    g_regenLocation=g_regenText=0;
     g_startMs = nowMs();
     g_cdsSubscribed = false;
     g_provenMarked = false;
@@ -1354,6 +1532,7 @@ static void* createApp(void* disp, const char* name, const void* b1, const void*
     bmw::ActionDelegate dToggle = {&g_cds, onToggleInterval};
     bmw::ActionDelegate dReset  = {&g_cds, onResetHistory};
     bmw::ActionDelegate dUds    = {&g_cds, onRefreshUds};
+    bmw::ActionDelegate dRegen  = {&g_cds, onRegen};
     bmw::ActionDelegate dPerf   = {&g_cds, onResetPerf};
     bmw::ActionDelegate dDtc    = {&g_cds, onScanDtc};
     bmw::ActionDelegate dClear  = {&g_cds, onClearDtc};
@@ -1373,6 +1552,7 @@ static void* createApp(void* disp, const char* name, const void* b1, const void*
     g_app->addHandler(21u, dToggle);
     g_app->addHandler(22u, dReset);
     g_app->addHandler(31u, dUds);
+    g_app->addHandler(32u, dRegen);
     g_app->addHandler(41u, dPerf);
     g_app->addHandler(81u, dDtc);
     g_app->addHandler(87u, dClear);
@@ -1420,6 +1600,8 @@ static void* createApp(void* disp, const char* name, const void* b1, const void*
 }
 
 static void destroyApp(void* app) {
+    g_xdrive.reset();
+    g_xrayEntered=0;
     if (g_dpfStamp) { unlink(ds_dpf::kPage); g_dpfStamp=0; }
     ds_speedlock::uninstall();
     if (app && app == g_app) {

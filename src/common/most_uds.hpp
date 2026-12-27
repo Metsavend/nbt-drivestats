@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * most_uds.hpp - OBD-free BMW NBT UDS client over internal MOST diagnostic tunnel (06/F0/050).
  *
- * Wraps read-only UDS requests (0x22 ReadDataByIdentifier, 0x19 ReadDTCInformation)
+ * Wraps UDS requests (including telemetry, DTC and confirmed service requests)
  * in HU_NBT's diagnostic gateway routine (63 F0 31 01 0F 0B <ecu> <len_hi> <len_lo> <uds...>)
  * so DDE (0x12), EGS (0x18), etc. can be queried without an OBD/ENET adapter.
  */
@@ -52,7 +52,10 @@ public:
     /* Send one UDS request to target ECU and wait for unwrapped UDS response bytes.
      * Returns response length (>= 0), or negative on timeout/error. */
     int txrx(uint8_t ecu, const uint8_t* req, size_t reqLen, uint8_t* out, size_t outMax, int timeoutMs) {
-        if (!req || reqLen == 0 || reqLen > 64) return -1;
+        if (!req || reqLen == 0) return -1;
+        // The two verified DPF service layouts are larger than routine reads.
+        if (reqLen>64 && (ecu!=0x12 || (reqLen!=99 && reqLen!=100) ||
+                          req[0]!=0x2e || req[1]!=0x5f || req[2]!=0xb4)) return -1;
         unsigned target = 0;
         pthread_mutex_lock(&mu_);
         if (!linkUp_ || !target_ || !selfDev_ || most_.state() != nbt::most::kUp) {
