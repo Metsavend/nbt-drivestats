@@ -1,0 +1,37 @@
+{
+  "lookup": {
+    "NBT_NATIVE_CHECK_BEGIN": true,
+    "NBT_NATIVE_CHECK_EXIT=0": true,
+    "DS_LOOKUP_OK": true,
+    "source_backup_profile_unchanged": true,
+    "program_snapshot_unchanged": true,
+    "supplemental_libraries_unchanged": true,
+    "no_physical_interfaces": true
+  },
+  "smoke": {
+    "NBT_NATIVE_CHECK_BEGIN": true,
+    "NBT_NATIVE_CHECK_EXIT=0": true,
+    "DS_SMOKE_OK": true,
+    "DS_CLEAR_OK": true,
+    "DS_D70_OK": true,
+    "DS_DPF_TIME_OK": true,
+    "DS_PROFILE_REQUESTS_OK": true,
+    "DS_CLEAR_UI_OK": true,
+    "ERROR: No HSFZ gateway reachable.": true,
+    "source_backup_profile_unchanged": true,
+    "program_snapshot_unchanged": true,
+    "supplemental_libraries_unchanged": true,
+    "no_physical_interfaces": true
+  },
+  "physical_test": false,
+  "catalog_sha256": "a4bb282c9a6a2ad40b3379b90d6a8ad9d4bc36b9b933425d53e671cffeefa31a",
+  "DPF_clock_60_seconds": {
+    "pressure": 120,
+    "temperature": 30,
+    "boost": 60,
+    "timing_errors": 0
+  },
+  "difference_from_R4_excluding_archive_metadata": [
+    "installer/payload/slot/libNbtDriveStatsMain.so"
+  ]
+}

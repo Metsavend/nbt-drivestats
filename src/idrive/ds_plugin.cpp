@@ -4,10 +4,14 @@
  * Appears under Vehicle information (Etch ID 219).
  *   - Subscribes to live BMW CDS driving/fuel/engine properties and writes /fs/ram3/nbt-ds-cds.txt
  *   - Displays 15-bar Volvo-style Fuel History (1 km / 10 km switchable)
- *   - Displays live N47 / N57 Engine & DPF + ZF 8HP Gearbox telemetry from nbt_drivestats_svc
+ *   - Displays profile-specific engine and gearbox telemetry from nbt_drivestats_svc
  */
 #include "nbt_image_abi.hpp"
 #include "fuel_chart_png.hpp"
+#include "ds_fault_text.hpp"
+#include "../common/ds_clear.hpp"
+#include "../common/ds_dpf_clock.hpp"
+#include "../common/ds_valid.hpp"
 #include "ds_speedlock.hpp"
 #include <fcntl.h>
 #include <new>
@@ -107,6 +111,7 @@ struct TextCell : bmw::Variant::Box {
 
 struct UiEcuFaults {
     unsigned addr;
+    unsigned sgbd;   /* Full 24-bit F150 index published by the existing scanner. */
     char tag[10];
     char name[28];
     int count;
@@ -122,6 +127,10 @@ struct UiFaultScan {
 };
 
 static UiFaultScan g_faultScan;
+static ds_catalog::Catalog g_dtcDb = {};
+static ds_fault::Rows g_faultText = {};
+static int g_faultPage = 0;
+static bool g_dbTried = false;
 static int g_selectedEcu = 0;
 static unsigned g_shownEcuListHash = 0;
 static unsigned g_shownFaultListHash = 0;
@@ -155,6 +164,9 @@ static bool loadFaultScan() {
                 snprintf(ns.ecus[cur].name, sizeof(ns.ecus[cur].name), "%s", name);
                 ns.ecus[cur].count = 0;
             }
+        } else if (strncmp(line, "SGBD ", 5) == 0 && cur >= 0) {
+            unsigned index=0;
+            if (sscanf(line+5,"%x",&index)==1 && index<=0xffffffu) ns.ecus[cur].sgbd=index;
         } else if (strncmp(line, "DTC ", 4) == 0 && cur >= 0 && ns.ecus[cur].count < 32) {
             unsigned code = 0, st = 0;
             if (sscanf(line + 4, "%x %x", &code, &st) == 2) {
@@ -200,6 +212,8 @@ static bool jsonNumber(const char* json, const char* key, double& out) {
 }
 
 struct CdsState {
+    bool haveSpeed;
+    unsigned valid;
     double speed;
     int haveCons;
     unsigned cons;
@@ -239,7 +253,8 @@ static void saveLang() {
 static void writeCdsFile() {
     FILE* f = fopen(kCdsTmp, "w");
     if (!f) return;
-    fprintf(f, "speed=%.2f\n", g_cds.speed);
+    if (g_cds.haveSpeed) fprintf(f, "speed=%.2f\n", g_cds.speed);
+    fprintf(f,"cds_valid=%u\n", g_cds.valid);
     if (g_cds.haveCons) fprintf(f, "cons=%u\n", g_cds.cons);
     fprintf(f, "avg1=%.2f\nrange=%.1f\ntank=%.1f\ncoolant=%.1f\noil=%.1f\next=%.1f\n",
             g_cds.avg1, g_cds.range, g_cds.tank, g_cds.coolant, g_cds.oil, g_cds.ext);
@@ -259,7 +274,10 @@ static void sendCmd(const char* cmd) {
 static bool onSpeed(void*, const bmw::BasicString<unsigned short>& v) {
     char b[128]; cdsToAscii(v, b, sizeof(b));
     double x = 0;
-    if (jsonNumber(b, "\"speedActual\"", x)) { g_cds.speed = x; writeCdsFile(); }
+    if (jsonNumber(b, "\"speedActual\"", x)) {
+        g_cds.haveSpeed = x>=0.0 && x<500.0;
+        g_cds.speed = x; writeCdsFile();
+    }
     return true;
 }
 
@@ -289,8 +307,8 @@ static bool onFuel(void*, const bmw::BasicString<unsigned short>& v) {
 static bool onEngTemp(void*, const bmw::BasicString<unsigned short>& v) {
     char b[160]; cdsToAscii(v, b, sizeof(b));
     double x = 0;
-    if (jsonNumber(b, "\"engine\"", x)) g_cds.coolant = x;
-    if (jsonNumber(b, "\"oil\"", x)) g_cds.oil = x;
+    if (jsonNumber(b, "\"engine\"", x)) { g_cds.coolant = x; g_cds.valid |= ds_valid::COOLANT; }
+    if (jsonNumber(b, "\"oil\"", x)) { g_cds.oil = x; g_cds.valid |= ds_valid::OIL; }
     writeCdsFile();
     return true;
 }
@@ -298,7 +316,7 @@ static bool onEngTemp(void*, const bmw::BasicString<unsigned short>& v) {
 static bool onExtTemp(void*, const bmw::BasicString<unsigned short>& v) {
     char b[128]; cdsToAscii(v, b, sizeof(b));
     double x = 0;
-    if (jsonNumber(b, "\"temperatureExterior\"", x)) { g_cds.ext = x; writeCdsFile(); }
+    if (jsonNumber(b, "\"temperatureExterior\"", x)) { g_cds.ext = x; g_cds.valid |= ds_valid::EXT; writeCdsFile(); }
     return true;
 }
 
@@ -315,7 +333,7 @@ static void parseBarsCsv(const char* s, double out[15]) {
 
 static uint8_t g_pngBuf[1200000];
 static int g_lastRenderedSlot = -1;
-static char g_lastRenderedKey[256] = "";
+static char g_lastRenderedKey[512] = "";
 static ds_chart::EngineDashData g_curEd;
 static ds_chart::PerfDashData g_curPd;
 static ds_chart::SportDashData g_curSd;
@@ -334,28 +352,35 @@ static void recordLiveTraces() {
     ++g_traceTick;
     float spd = (float)(g_cds.speed > 0.1 ? g_cds.speed : g_curPd.speedKmh);
     pushHist(g_curPd.speedTrace, g_curPd.traceCount, spd);
-    double bst = g_curSd.boostBar != 0.0 ? g_curSd.boostBar : g_curEd.boostBar;
-    if (bst > g_wt.peakBoostBar) g_wt.peakBoostBar = bst;
+    const unsigned valid = g_curEd.valid;
+    const double bst = g_curEd.boostBar;
+    g_wt.valid = valid;
+    g_wt.box = g_curEd.box;
+    if ((valid & ds_valid::BOOST) && (!g_wt.havePeak || bst > g_wt.peakBoostBar)) {
+        g_wt.peakBoostBar = bst;
+        g_wt.havePeak = true;
+    }
     g_wt.oilC = g_curEd.oilC; g_wt.coolantC = g_curEd.coolantC; g_wt.egsOilC = g_curEd.egsOilC;
     g_wt.boostBar = bst; g_wt.railBar = g_curEd.railBar; g_wt.udsOk = g_curEd.udsOk;
     int bc = g_wt.boostCount;
-    pushHist(g_wt.boostHist, bc, (float)bst);
+    pushHist(g_wt.boostHist, bc, (valid & ds_valid::BOOST) ? (float)bst : ds_chart::kTraceMissing);
     int rc = g_wt.boostCount;
-    pushHist(g_wt.railHist, rc, (float)g_curEd.railBar);
+    pushHist(g_wt.railHist, rc, (valid & ds_valid::RAIL) ? (float)g_curEd.railBar : ds_chart::kTraceMissing);
     g_wt.boostCount = bc;
     if (g_wt.thermCount == 0 || (g_traceTick % 5) == 0) {
         int tc = g_wt.thermCount;
-        pushHist(g_wt.oilHist, tc, (float)g_curEd.oilC);
+        pushHist(g_wt.oilHist, tc, (valid & ds_valid::OIL) ? (float)g_curEd.oilC : ds_chart::kTraceMissing);
         int tc2 = g_wt.thermCount;
-        pushHist(g_wt.coolHist, tc2, (float)g_curEd.coolantC);
+        pushHist(g_wt.coolHist, tc2, (valid & ds_valid::COOLANT) ? (float)g_curEd.coolantC : ds_chart::kTraceMissing);
         int tc3 = g_wt.thermCount;
-        pushHist(g_wt.egsHist, tc3, (float)g_curEd.egsOilC);
+        pushHist(g_wt.egsHist, tc3, (valid & ds_valid::EGS_OIL) ? (float)g_curEd.egsOilC : ds_chart::kTraceMissing);
         g_wt.thermCount = tc;
     }
 }
 static double g_curBars[15] = {-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1};
 static char g_rawBars[160] = "", g_rawEng[256] = "", g_rawPerf[256] = "", g_rawSport[256] = "";
-static char g_rawInj[256] = "", g_rawBatt[256] = "", g_rawDtc[256] = "";
+static char g_rawInj[384] = "", g_rawBatt[256] = "", g_rawDtc[256] = "";
+static char g_rawProfile[96] = "", g_rawEgs[64] = "";
 static unsigned g_activePage = 0;
 static int g_rateIdx = 0; /* 0=1000ms, 1=500ms, 2=250ms, 3=2000ms */
 static const int kRateMs[4] = {1000, 500, 250, 2000};
@@ -363,6 +388,21 @@ static const char* const kRateFile = "/var/opt/hmi/data/rw/NbtDriveStatsRT/rate.
 static int g_fsPage = 0; /* 0=X-Ray, 1=Sport, 2=Fuel, 3=Engine, 4=Perf, 5=Inj, 6=Batt */
 static int g_pollMs = 1000;
 static const unsigned kFsState = 95u;
+
+/* A short RAM-only lease lets the service notice tab switches without
+ * competing with scan, rate or reset commands. Expire if HMI goes away. */
+static long long g_dpfStamp=0;
+static bool updateDpfFocus(long long now) {
+    bool visible=ds_dpf::visible(g_activePage,g_fsPage);
+    if (visible && (!g_dpfStamp || now-g_dpfStamp>=1000)) {
+        char stamp[32]; snprintf(stamp,sizeof(stamp),"%lld\n",now);
+        if (ds_clear::publish(ds_dpf::kPage,stamp)) g_dpfStamp=now;
+    } else if (!visible && g_dpfStamp) {
+        unlink(ds_dpf::kPage);
+        g_dpfStamp=0;
+    }
+    return visible;
+}
 
 static void loadRate() {
     FILE* f = fopen(kRateFile, "r");
@@ -395,21 +435,26 @@ static void sendActiveRate(bool active) {
     sendCmd(c);
 }
 
-static void parseCsvDoubles(const char* s, double* vals, int count) {
+/* Numeric fields must be complete. A missing final cell cannot turn into
+   a plausible measured zero while its validity bit remains set. */
+static bool parseCsvDoubles(const char* s, double* vals, int count) {
     for (int i = 0; i < count; ++i) vals[i] = 0.0;
-    const char* p = s;
-    for (int i = 0; i < count && p && *p; ++i) {
+    for (int i = 0; i < count; ++i) {
         char* end = NULL;
-        vals[i] = strtod(p, &end);
-        if (end == p) break;
-        p = (*end == ',') ? (end + 1) : end;
+        if (!s || !*s) return false;
+        const double value = strtod(s, &end);
+        if (end == s || !(value >= -1e9 && value <= 1e9)) return false;
+        if (*end != (i == count - 1 ? '\0' : ',')) return false;
+        vals[i] = value;
+        s = end + 1;
     }
+    return true;
 }
 
 static void parseEngRaw(const char* s, ds_chart::EngineDashData& d) {
     memset(&d, 0, sizeof(d));
-    double vals[13];
-    parseCsvDoubles(s, vals, 13);
+    double vals[18];
+    if (!parseCsvDoubles(s, vals, 18) || vals[13] < 0 || vals[13] != (unsigned)vals[13]) return;
     d.coolantC = vals[0];
     d.oilC = vals[1];
     d.extC = vals[2];
@@ -423,11 +468,52 @@ static void parseEngRaw(const char* s, ds_chart::EngineDashData& d) {
     d.boostBar = vals[10];
     d.railBar = vals[11];
     d.battV = vals[12];
+    d.valid = (unsigned)vals[13];
+    d.loadPct = vals[14];
+    d.diffHpa = vals[15];
+    d.socPct = vals[16];
+    d.sootLoadG = vals[17];
+}
+
+static void parseProfileRaw(const char* s, ds_chart::EngineDashData& d) {
+    const bool rpmValid = (d.valid & ds_valid::RPM) != 0;
+    d.valid &= ~ds_valid::RPM;
+    d.engineName[0] = d.gearboxName[0] = '\0';
+    d.family = d.box = 0;
+    d.rpm = 0;
+    if (!s || !*s) return;
+    char* end = NULL;
+    const long family = strtol(s, &end, 10);
+    if (end == s || *end != ',' || family < 0 || family > 3) return;
+    s = end + 1;
+    const double rpm = strtod(s, &end);
+    if (end == s || *end != ',') return;
+    const char* engine = end + 1;
+    const char* c1 = strchr(engine, ',');
+    if (!c1 || c1 == engine || c1 - engine > 16) return;
+    const char* gearbox = c1 + 1;
+    const char* c2 = strchr(gearbox, ',');
+    if (!c2 || c2 == gearbox || c2 - gearbox > 16) return;
+    const long box = strtol(c2 + 1, &end, 10);
+    if (end == c2 + 1 || *end || box < 0 || box > 255) return;
+    d.family = (int)family;
+    d.box = (int)box;
+    if (rpmValid && rpm >= 0.0 && rpm <= 100000.0) {
+        d.rpm = rpm;
+        d.valid |= ds_valid::RPM;
+    }
+    if (c1 - engine != 1 || *engine != '-')
+        snprintf(d.engineName, sizeof(d.engineName), "%.*s", (int)(c1 - engine), engine);
+    if (c2 - gearbox != 1 || *gearbox != '-')
+        snprintf(d.gearboxName, sizeof(d.gearboxName), "%.*s", (int)(c2 - gearbox), gearbox);
 }
 
 static void parseEgsRaw(const char* s, ds_chart::EngineDashData& d) {
     d.egsGear[0] = '\0';
     d.egsLockup[0] = '\0';
+    const bool iatValid = (d.valid & ds_valid::IAT) != 0;
+    d.valid &= ~ds_valid::IAT;
+    d.iatC = 0;
     if (!s || !s[0]) return;
     const char* c1 = strchr(s, ',');
     if (!c1) return;
@@ -442,7 +528,12 @@ static void parseEgsRaw(const char* s, ds_chart::EngineDashData& d) {
         if (n2 >= sizeof(d.egsLockup)) n2 = sizeof(d.egsLockup) - 1;
         memcpy(d.egsLockup, p2, n2);
         d.egsLockup[n2] = '\0';
-        d.iatC = atof(c2 + 1);
+        char* end = NULL;
+        double iat = strtod(c2 + 1, &end);
+        if (iatValid && end != c2 + 1 && !*end && iat >= -273.15 && iat <= 1000.0) {
+            d.iatC = iat;
+            d.valid |= ds_valid::IAT;
+        }
     } else {
         snprintf(d.egsLockup, sizeof(d.egsLockup), "%s", p2);
     }
@@ -478,22 +569,57 @@ static void parseSportRaw(const char* s, ds_chart::SportDashData& d) {
 
 static void parseInjRaw(const char* s, ds_chart::InjectorDashData& d) {
     memset(&d, 0, sizeof(d));
-    double vals[8];
-    parseCsvDoubles(s, vals, 8);
-    d.cylCount = (int)(vals[0] + 0.5);
-    d.udsOk = vals[1] > 0.5;
-    for (int i = 0; i < 6; ++i) d.corr[i] = vals[2 + i];
+    double vals[15];
+    if (!parseCsvDoubles(s, vals, 15)) return;
+    if (vals[0] < 0 || vals[0] > 12 || vals[0] != (int)vals[0] ||
+        vals[1] < 0 || vals[1] > 4095 || vals[1] != (int)vals[1] ||
+        vals[2] < 0 || vals[2] > 5 || vals[2] != (int)vals[2]) return;
+    d.cylCount = (int)vals[0];
+    d.kind = (unsigned)vals[2];
+    d.validCyl = d.kind ? ((unsigned)vals[1] & ((1u << d.cylCount) - 1)) : 0;
+    d.udsOk = d.validCyl != 0;
+    for (int i = 0; i < d.cylCount; ++i) {
+        if (d.validCyl & (1u << i)) d.corr[i] = vals[3 + i];
+    }
 }
 
 static void parseBattRaw(const char* s, ds_chart::BatteryDashData& d) {
     memset(&d, 0, sizeof(d));
-    double vals[5];
-    parseCsvDoubles(s, vals, 5);
+    d.capacityAh = d.sohPct = d.previousSocPct = -1;
+    if (!s || !*s) return;
+    /* Older workers stop after the validity mask. Keep a missing or invalid
+       optional field from discarding the live IBS measurements. */
+    const char* tail = s;
+    for (int i = 0; i < 6 && tail; ++i) {
+        if (i) ++tail;
+        tail = strchr(tail, ',');
+    }
+    char base[256];
+    if (tail) {
+        if ((size_t)(tail - s) >= sizeof(base)) return;
+        memcpy(base, s, (size_t)(tail - s));
+        base[tail - s] = '\0';
+        s = base;
+    }
+    double vals[6];
+    if (!parseCsvDoubles(s, vals, 6) || vals[5] < 0 || vals[5] != (unsigned)vals[5]) return;
+    d.valid = (unsigned)vals[5] & (ds_valid::VOLTAGE | ds_valid::SOC | ds_valid::CURRENT | ds_valid::BATT_TEMP);
     d.udsOk = vals[0] > 0.5;
     d.voltageV = vals[1];
     d.currentA = vals[2];
     d.socPct = vals[3];
     d.tempC = vals[4];
+    int* const fields[] = { &d.capacityAh, &d.sohPct, &d.previousSocPct };
+    for (int i = 0; i < 3 && tail; ++i) {
+        const char* cell = tail + 1;
+        tail = strchr(cell, ',');
+        char* end = NULL;
+        const long value = strtol(cell, &end, 10);
+        if (end == cell || (*end && *end != ',')) continue;
+        if (i == 0 ? (value <= 0 || value > 999) : (value < 0 || value > 100)) continue;
+        *fields[i] = (int)value;
+        d.extraMask |= 1u << i;
+    }
 }
 
 static void parseDtcRaw(const char* s, ds_chart::DtcDashData& d) {
@@ -521,9 +647,66 @@ static void parseDtcRaw(const char* s, ds_chart::DtcDashData& d) {
 static int g_bootRetries = 0;
 static void launchBootScript();
 
+/* Parse related rows together. The producer's line order must not decide
+   whether parseEngRaw() clears the gearbox or profile metadata. */
+static void parseTelemetrySnapshot() {
+    ds_chart::EngineDashData d;
+    parseEngRaw(g_rawEng, d);
+    parseEgsRaw(g_rawEgs, d);
+    parseProfileRaw(g_rawProfile, d);
+    if (!(d.valid & ds_valid::GEAR)) d.egsGear[0] = d.egsLockup[0] = '\0';
+    if (d.family != g_curEd.family || d.box != g_curEd.box ||
+        strcmp(d.engineName, g_curEd.engineName) || strcmp(d.gearboxName, g_curEd.gearboxName)) {
+        memset(&g_wt, 0, sizeof(g_wt));
+        g_traceTick = 0;
+    }
+    g_curEd = d;
+    parseInjRaw(g_rawInj, g_curId);
+    parseSportRaw(g_rawSport, g_curSd);
+    g_curSd.valid = d.valid;
+    g_curSd.oilC = d.oilC;
+    g_curSd.coolantC = d.coolantC;
+    g_curSd.boostBar = d.boostBar;
+    parseBattRaw(g_rawBatt, g_curBd);
+    if (!(g_curBd.valid & ds_valid::SOC) && (d.valid & ds_valid::SOC)) {
+        g_curBd.valid |= ds_valid::SOC;
+        g_curBd.socPct = d.socPct;
+    }
+    if (!(g_curBd.valid & ds_valid::VOLTAGE) && (d.valid & ds_valid::VOLTAGE)) {
+        g_curBd.valid |= ds_valid::VOLTAGE;
+        g_curBd.voltageV = d.battV;
+    }
+}
+
+static void fillXray(ds_chart::CarXrayData& xd) {
+    memset(&xd, 0, sizeof(xd));
+    xd.valid = g_curEd.valid | g_curBd.valid;
+    xd.family = g_curEd.family;
+    xd.box = g_curEd.box;
+    xd.rpm = g_curEd.rpm;
+    xd.iatC = g_curEd.iatC;
+    xd.coolantC = g_curEd.coolantC;
+    xd.oilC = g_curEd.oilC;
+    xd.egsOilC = g_curEd.egsOilC;
+    xd.extC = g_curEd.extC;
+    xd.sootG = g_curEd.sootG;
+    xd.dpfTempC = g_curEd.dpfTempC;
+    xd.regenActive = g_curEd.regenActive;
+    xd.boostBar = g_curEd.boostBar;
+    xd.socPct = g_curBd.socPct;
+    xd.battV = g_curBd.voltageV;
+    xd.rangeKm = g_cds.range;
+    xd.gLong = g_curSd.gLong;
+    xd.maxG = g_curSd.maxG;
+    xd.udsOk = g_curEd.udsOk;
+    xd.battOk = g_curBd.udsOk;
+    snprintf(xd.egsGear, sizeof(xd.egsGear), "%s", g_curEd.egsGear);
+    snprintf(xd.egsLockup, sizeof(xd.egsLockup), "%s", g_curEd.egsLockup);
+}
+
 static bool sendPageImage(int slot, bool force) {
     if (!g_app) return false;
-    char key[256] = "";
+    char key[sizeof(g_lastRenderedKey)] = "";
     unsigned pngLen = 0;
     switch (slot) {
     case 0: // Fuel
@@ -532,7 +715,7 @@ static bool sendPageImage(int slot, bool force) {
         pngLen = ds_chart::renderFuelChartPng(g_curBars, g_interval10, g_pngBuf);
         break;
     case 1: // Engine
-        snprintf(key, sizeof(key), "1:%d:%s:%s:%s", g_langEt ? 1 : 0, g_rawEng, g_curEd.egsGear, g_curEd.egsLockup);
+        snprintf(key, sizeof(key), "1:%d:%u:%s:%s:%s", g_langEt ? 1 : 0, g_curEd.valid, g_rawEng, g_rawEgs, g_rawProfile);
         if (!force && g_lastRenderedSlot == slot && strcmp(key, g_lastRenderedKey) == 0) return false;
         pngLen = ds_chart::renderEngineDpfPng(g_curEd, g_pngBuf, g_langEt);
         break;
@@ -542,7 +725,8 @@ static bool sendPageImage(int slot, bool force) {
         pngLen = ds_chart::renderPerfTimerPng(g_curPd, g_pngBuf, g_langEt);
         break;
     case 3: // Sport
-        snprintf(key, sizeof(key), "3:%d:%s", g_langEt ? 1 : 0, g_rawSport);
+        snprintf(key, sizeof(key), "3:%d:%u:%.2f:%.1f:%.1f:%s", g_langEt ? 1 : 0, g_curSd.valid,
+                 g_curSd.boostBar, g_curSd.oilC, g_curSd.coolantC, g_rawSport);
         if (!force && g_lastRenderedSlot == slot && strcmp(key, g_lastRenderedKey) == 0) return false;
         pngLen = ds_chart::renderSportTurboPng(g_curSd, g_pngBuf, g_langEt);
         break;
@@ -552,7 +736,8 @@ static bool sendPageImage(int slot, bool force) {
         pngLen = ds_chart::renderInjectorsPng(g_curId, g_pngBuf, g_langEt);
         break;
     case 5: // Battery
-        snprintf(key, sizeof(key), "5:%d:%s", g_langEt ? 1 : 0, g_rawBatt);
+        snprintf(key, sizeof(key), "5:%d:%u:%.2f:%.0f:%s", g_langEt ? 1 : 0, g_curBd.valid,
+                 g_curBd.voltageV, g_curBd.socPct, g_rawBatt);
         if (!force && g_lastRenderedSlot == slot && strcmp(key, g_lastRenderedKey) == 0) return false;
         pngLen = ds_chart::renderBatteryIbsPng(g_curBd, g_pngBuf, g_langEt);
         break;
@@ -562,30 +747,13 @@ static bool sendPageImage(int slot, bool force) {
         pngLen = ds_chart::renderDtcPng(g_curDd, g_pngBuf, g_langEt);
         break;
     case 7: { // Car X-Ray
-        snprintf(key, sizeof(key), "7:%.0f,%.0f,%.0f,%.0f,%.0f,%.0f,%d,%.1f,%.0f,%.1f,%.0f,%.2f,%.2f,%d,%s,%s",
-                 g_curEd.coolantC, g_curEd.oilC, g_curEd.egsOilC, g_curEd.extC, g_curEd.sootG, g_curEd.dpfTempC,
-                 g_curEd.regenActive, g_curEd.boostBar, g_curBd.socPct, g_curBd.voltageV > 5.0 ? g_curBd.voltageV : g_curEd.battV,
-                 g_cds.range, g_curSd.gLong, g_curSd.maxG, g_langEt ? 1 : 0, g_curEd.egsGear, g_curEd.egsLockup);
-        if (!force && g_lastRenderedSlot == slot && strcmp(key, g_lastRenderedKey) == 0) return false;
         ds_chart::CarXrayData xd;
-        memset(&xd, 0, sizeof(xd));
-        xd.coolantC = g_curEd.coolantC;
-        xd.oilC = g_curEd.oilC;
-        xd.egsOilC = g_curEd.egsOilC;
-        xd.extC = g_curEd.extC;
-        xd.sootG = g_curEd.sootG;
-        xd.dpfTempC = g_curEd.dpfTempC;
-        xd.regenActive = g_curEd.regenActive;
-        xd.boostBar = g_curEd.boostBar;
-        xd.socPct = g_curBd.socPct;
-        xd.battV = g_curBd.voltageV > 5.0 ? g_curBd.voltageV : g_curEd.battV;
-        xd.rangeKm = g_cds.range;
-        xd.gLong = g_curSd.gLong;
-        xd.maxG = g_curSd.maxG;
-        xd.udsOk = g_curEd.udsOk;
-        xd.battOk = g_curBd.udsOk;
-        snprintf(xd.egsGear, sizeof(xd.egsGear), "%s", g_curEd.egsGear);
-        snprintf(xd.egsLockup, sizeof(xd.egsLockup), "%s", g_curEd.egsLockup);
+        fillXray(xd);
+        snprintf(key, sizeof(key), "7:%u:%d:%s:%s:%.0f,%.0f,%.0f,%.0f,%.0f,%.0f,%d,%.1f,%.0f,%.1f,%.0f,%.2f,%.2f",
+                 xd.valid, g_langEt ? 1 : 0, g_rawProfile, g_rawEgs,
+                 xd.coolantC, xd.oilC, xd.egsOilC, xd.extC, xd.sootG, xd.dpfTempC,
+                 xd.regenActive, xd.boostBar, xd.socPct, xd.battV, xd.rangeKm, xd.gLong, xd.maxG);
+        if (!force && g_lastRenderedSlot == slot && strcmp(key, g_lastRenderedKey) == 0) return false;
         pngLen = ds_chart::renderCarXrayPng(xd, g_pngBuf, g_langEt);
         break;
     }
@@ -609,9 +777,13 @@ static bool sendFullscreenImage(bool force) {
     if (!g_app) return false;
     int innerSlot = fsPageToSlot(g_fsPage);
     char key[256];
-    snprintf(key, sizeof(key), "FS:%d:%d:%d:%.0f:%.2f:%s:%s:%s:%s:%s",
-             g_fsPage, g_langEt ? 1 : 0, g_pollMs, g_cds.speed, g_curSd.boostBar,
-             g_curEd.egsGear, g_rawEng, g_rawBars, g_rawPerf, g_rawBatt);
+    unsigned hash = 2166136261u;
+    const char* parts[]={g_rawEng,g_rawBars,g_rawPerf,g_rawBatt,g_rawInj,g_rawSport,
+                        g_rawProfile,g_rawEgs};
+    for (unsigned i=0;i<sizeof(parts)/sizeof(parts[0]);++i) hash=fnvStr(fnvStr(hash,parts[i]),"|");
+    snprintf(key, sizeof(key), "FS:%d:%d:%d:%.0f:%.0f:%u:%d:%d",
+             g_fsPage, g_langEt ? 1 : 0, g_pollMs, g_cds.speed, g_cds.range, hash, (int)g_interval10,
+             innerSlot == 9 ? g_traceTick : 0);
     if (!force && g_lastRenderedSlot == 95 && strcmp(key, g_lastRenderedKey) == 0) return false;
 
     /* Render inner 560x260/220 card first to populate ds_chart::g_lastCardRgb */
@@ -625,11 +797,14 @@ static bool sendFullscreenImage(bool force) {
     case 8: {
         ds_chart::MGridData mg;
         memset(&mg, 0, sizeof(mg));
-        mg.oilC = g_curEd.oilC; mg.boostBar = g_curSd.boostBar != 0.0 ? g_curSd.boostBar : g_curEd.boostBar;
+        mg.valid = g_curEd.valid | g_curBd.valid;
+        mg.family = g_curEd.family; mg.box = g_curEd.box;
+        mg.rpm = g_curEd.rpm; mg.iatC = g_curEd.iatC;
+        mg.oilC = g_curEd.oilC; mg.boostBar = g_curEd.boostBar;
         mg.coolantC = g_curEd.coolantC; mg.egsOilC = g_curEd.egsOilC; mg.railBar = g_curEd.railBar;
         mg.liveL100 = g_curSd.liveL100; mg.sootG = g_curEd.sootG; mg.dpfTempC = g_curEd.dpfTempC;
         mg.battSocPct = g_curBd.socPct;
-        mg.battV = g_curBd.voltageV > 5.0 ? g_curBd.voltageV : g_curEd.battV;
+        mg.battV = g_curBd.voltageV;
         mg.regenActive = g_curEd.regenActive; mg.udsOk = g_curEd.udsOk; mg.battOk = g_curBd.udsOk;
         snprintf(mg.egsGear, sizeof(mg.egsGear), "%s", g_curEd.egsGear);
         ds_chart::renderMGridPng(mg, g_pngBuf, g_langEt);
@@ -638,16 +813,7 @@ static bool sendFullscreenImage(bool force) {
     case 9: ds_chart::renderWarmupTracePng(g_wt, g_pngBuf, g_langEt); break;
     default: {
         ds_chart::CarXrayData xd;
-        memset(&xd, 0, sizeof(xd));
-        xd.coolantC = g_curEd.coolantC; xd.oilC = g_curEd.oilC; xd.egsOilC = g_curEd.egsOilC;
-        xd.extC = g_curEd.extC; xd.sootG = g_curEd.sootG; xd.dpfTempC = g_curEd.dpfTempC;
-        xd.regenActive = g_curEd.regenActive; xd.boostBar = g_curEd.boostBar;
-        xd.socPct = g_curBd.socPct;
-        xd.battV = g_curBd.voltageV > 5.0 ? g_curBd.voltageV : g_curEd.battV;
-        xd.rangeKm = g_cds.range; xd.gLong = g_curSd.gLong; xd.maxG = g_curSd.maxG;
-        xd.udsOk = g_curEd.udsOk; xd.battOk = g_curBd.udsOk;
-        snprintf(xd.egsGear, sizeof(xd.egsGear), "%s", g_curEd.egsGear);
-        snprintf(xd.egsLockup, sizeof(xd.egsLockup), "%s", g_curEd.egsLockup);
+        fillXray(xd);
         ds_chart::renderCarXrayPng(xd, g_pngBuf, g_langEt);
         break;
     }
@@ -656,18 +822,19 @@ static bool sendFullscreenImage(bool force) {
     ds_chart::FullscreenMeta fm;
     memset(&fm, 0, sizeof(fm));
     fm.fsPage = g_fsPage;
+    fm.family = g_curEd.family;
     fm.pollMs = g_pollMs;
     fm.speedKmh = g_cds.speed > 0.1 ? g_cds.speed : g_curSd.speedKmh;
-    fm.boostBar = g_curSd.boostBar != 0.0 ? g_curSd.boostBar : g_curEd.boostBar;
+    fm.boostBar = g_curEd.boostBar;
     fm.railBar = g_curEd.railBar;
-    fm.oilC = g_curEd.oilC > 1.0 ? g_curEd.oilC : g_curSd.oilC;
-    fm.coolantC = g_curEd.coolantC > 1.0 ? g_curEd.coolantC : g_curSd.coolantC;
+    fm.oilC = g_curEd.oilC;
+    fm.coolantC = g_curEd.coolantC;
     fm.egsOilC = g_curEd.egsOilC;
     fm.sootG = g_curEd.sootG;
     fm.dpfTempC = g_curEd.dpfTempC;
     fm.regenActive = g_curEd.regenActive;
     fm.socPct = g_curBd.socPct;
-    fm.battV = g_curBd.voltageV > 5.0 ? g_curBd.voltageV : g_curEd.battV;
+    fm.battV = g_curBd.voltageV;
     fm.liveL100 = g_curSd.liveL100;
     fm.rangeKm = g_cds.range;
     fm.maxG = g_curSd.maxG;
@@ -689,6 +856,35 @@ static int pageToSlot(unsigned page) {
     return -1;
 }
 
+static long long g_armedAt=0, g_clearId=0;
+static unsigned g_armedScan=0;
+static char g_clearNotice[128]="";
+static unsigned g_clearLabel=0;
+
+static void refreshClear(char* hdr,size_t cap,bool force) {
+    const long long now=nowMs();
+    if (g_armedAt && (now-g_armedAt>8000 || g_faultScan.state!=1 ||
+                      !g_cds.haveSpeed || !(g_cds.speed>=0 && g_cds.speed<=0.5))) g_armedAt=0;
+    if (g_clearId) {
+        bool done=false;
+        if (ds_clear::result(g_clearId,g_clearNotice,sizeof(g_clearNotice),done) && done) g_clearId=0;
+        else if (now-g_clearId>180000) {
+            snprintf(g_clearNotice,sizeof(g_clearNotice),"No final result - scan again");
+            g_clearId=0;
+        }
+    }
+    const unsigned label=(g_langEt?1000u:0u)+(g_clearId?806u:g_armedAt?805u:804u);
+    if (label!=g_clearLabel || force) {
+        bmw::TextID t(label);
+        g_app->updateModel(804u,t);
+        g_clearLabel=label;
+    }
+    if (g_armedAt)
+        snprintf(hdr,cap,g_langEt?"Kustutan %d mooduli vead? Park, mootor valjas":"Clear %d ECUs? Park, engine off. Confirm within 8s",g_faultScan.faulty);
+    else if (g_clearNotice[0] && g_faultScan.state!=2)
+        snprintf(hdr,cap,"%s",g_clearNotice);
+}
+
 static void refreshFaultLists(bool force) {
     if (!g_app) return;
     loadFaultScan();
@@ -706,6 +902,7 @@ static void refreshFaultLists(bool force) {
             snprintf(hdr, sizeof(hdr), "%s", g_langEt ? "Vajuta 'Skanni koik moodulid' (57 ECU-d)"
                                                       : "Press 'Scan All Modules' (57 BMW ECUs)");
         }
+        refreshClear(hdr,sizeof(hdr),force);
         if (force || strcmp(hdr, g_shownEcuHdr) != 0) {
             g_app->updateModel(802u, hdr);
             snprintf(g_shownEcuHdr, sizeof(g_shownEcuHdr), "%s", hdr);
@@ -719,11 +916,6 @@ static void refreshFaultLists(bool force) {
                          : (g_langEt ? "Tulemusi pole veel - vajuta Skanni" : "No results yet - press Scan above"));
             nRows = 1;
         } else {
-            if (g_faultScan.faulty > 0) {
-                snprintf(rows[nRows++], sizeof(rows[0]), "%s",
-                         g_langEt ? "[X] Kustuta koik vead (P / 0 km/h)"
-                                  : "[X] Clear All Faults (Park / 0 km/h)");
-            }
             for (int i = 0; i < g_faultScan.ecuCount && nRows < 65; ++i) {
                 const UiEcuFaults& e = g_faultScan.ecus[i];
                 if (e.count > 0) {
@@ -748,7 +940,8 @@ static void refreshFaultLists(bool force) {
         }
     } else if (g_activePage == 85u) {
         char hdr[128];
-        char rows[96][64];
+        g_faultText.reset();
+        char (*rows)[64] = g_faultText.row;
         int nRows = 0;
         if (g_selectedEcu >= 0 && g_selectedEcu < g_faultScan.ecuCount) {
             const UiEcuFaults& e = g_faultScan.ecus[g_selectedEcu];
@@ -760,26 +953,16 @@ static void refreshFaultLists(bool force) {
                          g_langEt ? "[OK] Veakoode ei leitud" : "[OK] No fault codes stored");
                 nRows = 1;
             } else {
-                for (int i = 0; i < e.count && nRows < 92; ++i) {
-                    const bool active = (e.status[i] & 0x01u) != 0 || (e.status[i] & 0x04u) != 0;
-                    const char* desc = ds_dtc::lookup(e.codes[i], g_langEt);
-                    snprintf(rows[nRows++], sizeof(rows[0]), "%d) [%s] %06X",
-                             i + 1, active ? "ACT" : "STR", e.codes[i] & 0xFFFFFFu);
-                    /* Word-wrap description into ~34-char lines so nothing truncates on iDrive */
-                    const char* p = desc;
-                    while (*p && nRows < 95) {
-                        while (*p == ' ') ++p;
-                        if (!*p) break;
-                        int len = (int)strlen(p);
-                        int take = len;
-                        if (take > 34) {
-                            take = 34;
-                            while (take > 12 && p[take] != ' ') --take;
-                            if (p[take] != ' ') take = 34;
-                        }
-                        snprintf(rows[nRows++], sizeof(rows[0]), "   %.*s", take, p);
-                        p += take;
-                    }
+                if (!g_dbTried) {
+                    g_dbTried=true;
+                    g_dtcDb.mapFile("/fs/ram3/nbt-ds-slot/bmw-dtc.bin");
+                }
+                g_faultText.render(g_dtcDb,e.addr,e.sgbd,e.codes,e.status,e.count,g_faultPage,g_langEt);
+                nRows=g_faultText.n;
+                g_faultPage=g_faultText.page;
+                if (g_faultText.last) {
+                    const size_t hlen=strlen(hdr);
+                    snprintf(hdr+hlen,sizeof(hdr)-hlen,"  %d/%d",g_faultPage+1,g_faultText.last+1);
                 }
             }
         } else {
@@ -803,17 +986,35 @@ static void refreshFaultLists(bool force) {
     }
 }
 
+static void applyPowertrainTexts(bool force) {
+    static int last = -1;
+    const unsigned off = g_langEt ? 1000u : 0u;
+    const bool diesel = g_curEd.family == 1;
+    const unsigned kind = g_curId.kind;
+    const int key = (int)off + (diesel ? 10 : 0) + (int)kind;
+    if (!g_app || (!force && last == key)) return;
+    bmw::TextID engine(off + (diesel ? 301u : 300u));
+    bmw::TextID cylinders(off + (!kind ? 600u : (kind == 1 || kind == 4 ? 601u : 602u)));
+    g_app->updateModel(102u, engine);
+    g_app->updateModel(300u, engine);
+    g_app->updateModel(106u, cylinders);
+    g_app->updateModel(600u, cylinders);
+    last = key;
+}
+
 static void refreshModels(bool forceChart = false) {
     if (!g_app) return;
     g_app->updateModel(109u, g_langEt);
     g_app->updateModel(201u, g_interval10);
 
+    g_rawEng[0] = g_rawEgs[0] = g_rawProfile[0] = '\0';
+    g_rawInj[0] = g_rawSport[0] = g_rawBatt[0] = '\0';
     FILE* f = fopen(kStateFile, "r");
     if (!f) {
         g_app->updateModel(103, "Drive Stats service starting...");
         if (++g_bootRetries == 4 || g_bootRetries == 12) launchBootScript();
     } else {
-        char line[256];
+        char line[512];
         const char* hdrKey = g_interval10 ? "fuel_hdr_10=" : "fuel_hdr_1=";
         const char* valKey = g_interval10 ? "v10=" : "v1=";
         size_t hdrLen = strlen(hdrKey);
@@ -830,10 +1031,12 @@ static void refreshModels(bool forceChart = false) {
             }
             else if (strncmp(line, "eng_raw=", 8) == 0) {
                 snprintf(g_rawEng, sizeof(g_rawEng), "%s", line + 8);
-                parseEngRaw(g_rawEng, g_curEd);
             }
             else if (strncmp(line, "egs_raw=", 8) == 0) {
-                parseEgsRaw(line + 8, g_curEd);
+                snprintf(g_rawEgs, sizeof(g_rawEgs), "%s", line + 8);
+            }
+            else if (strncmp(line, "profile_raw=", 12) == 0) {
+                snprintf(g_rawProfile, sizeof(g_rawProfile), "%s", line + 12);
             }
             else if (strncmp(line, "perf_raw=", 9) == 0) {
                 snprintf(g_rawPerf, sizeof(g_rawPerf), "%s", line + 9);
@@ -841,15 +1044,12 @@ static void refreshModels(bool forceChart = false) {
             }
             else if (strncmp(line, "sport_raw=", 10) == 0) {
                 snprintf(g_rawSport, sizeof(g_rawSport), "%s", line + 10);
-                parseSportRaw(g_rawSport, g_curSd);
             }
             else if (strncmp(line, "inj_raw=", 8) == 0) {
                 snprintf(g_rawInj, sizeof(g_rawInj), "%s", line + 8);
-                parseInjRaw(g_rawInj, g_curId);
             }
             else if (strncmp(line, "batt_raw=", 9) == 0) {
                 snprintf(g_rawBatt, sizeof(g_rawBatt), "%s", line + 9);
-                parseBattRaw(g_rawBatt, g_curBd);
             }
             else if (strncmp(line, "dtc_raw=", 8) == 0) {
                 snprintf(g_rawDtc, sizeof(g_rawDtc), "%s", line + 8);
@@ -863,6 +1063,8 @@ static void refreshModels(bool forceChart = false) {
         fclose(f);
     }
 
+    parseTelemetrySnapshot();
+    applyPowertrainTexts(false);
     recordLiveTraces();
 
     /* Render ONLY the currently active page into the single shared raImageModel (210). */
@@ -883,12 +1085,15 @@ template<unsigned PAGE>
 static bool onPageFocus(void*, const bmw::Parcel& p) {
     bool focused = false;
     p.readBool(focused);
+    if ((PAGE==80u && !focused) || (PAGE!=80u && focused)) g_armedAt=0;
     if (focused) {
         g_activePage = PAGE;
+        updateDpfFocus(nowMs());
         sendActiveRate(true);
         refreshModels(true);
     } else if (g_activePage == PAGE) {
         g_activePage = 0;
+        updateDpfFocus(nowMs());
         sendActiveRate(false);
     }
     return true;
@@ -897,6 +1102,7 @@ static bool onPageFocus(void*, const bmw::Parcel& p) {
 template<int FSPAGE>
 static bool onOpenFsTab(void*, const bmw::Parcel&) {
     g_fsPage = FSPAGE;
+    updateDpfFocus(nowMs());
     g_lastRenderedSlot = -1;
     g_lastRenderedKey[0] = '\0';
     return true;
@@ -904,12 +1110,14 @@ static bool onOpenFsTab(void*, const bmw::Parcel&) {
 
 static bool onFsNext(void*, const bmw::Parcel&) {
     g_fsPage = (g_fsPage + 1) % 9;
+    updateDpfFocus(nowMs());
     sendFullscreenImage(true);
     return true;
 }
 
 static bool onFsPrev(void*, const bmw::Parcel&) {
     g_fsPage = (g_fsPage + 8) % 9;
+    updateDpfFocus(nowMs());
     sendFullscreenImage(true);
     return true;
 }
@@ -927,8 +1135,8 @@ static void applyLanguageTexts() {
     if (!g_app) return;
     unsigned off = g_langEt ? 1000u : 0u;
     static const unsigned kTextModels[] = {
-        100u, 101u, 102u, 104u, 105u, 106u, 107u, 108u, 1090u, 1095u,
-        200u, 203u, 204u, 300u, 307u, 400u, 401u, 500u, 600u, 700u, 800u, 801u, 850u, 900u,
+        100u, 101u, 104u, 105u, 107u, 108u, 1090u, 1095u,
+        200u, 203u, 204u, 307u, 400u, 401u, 500u, 700u, 800u, 801u, 804u, 850u, 900u,
         950u, 963u, 966u
     };
     for (size_t i = 0; i < sizeof(kTextModels) / sizeof(kTextModels[0]); ++i) {
@@ -936,6 +1144,7 @@ static void applyLanguageTexts() {
         bmw::TextID tid(id + off);
         g_app->updateModel(id, tid);
     }
+    applyPowertrainTexts(true);
     applyRateText();
 }
 
@@ -971,25 +1180,46 @@ static bool onResetPerf(void*, const bmw::Parcel&) {
 }
 
 static bool onScanDtc(void*, const bmw::Parcel&) {
+    if (g_clearId) return true;
+    g_armedAt=0;
+    g_clearNotice[0]=0;
     sendCmd("scan_dtc");
     refreshFaultLists(true);
     return true;
 }
 
+static bool onClearDtc(void*,const bmw::Parcel&) {
+    if (g_activePage!=80u || g_clearId) return true;
+    long long now=nowMs();
+    unsigned h=ds_clear::snapshot();
+    g_clearNotice[0]=0;
+    if (!h || !loadFaultScan() || g_faultScan.state!=1 || !g_faultScan.faulty) {
+        g_armedAt=0;
+        snprintf(g_clearNotice,sizeof(g_clearNotice),"%s",g_langEt?"Skanni uuesti - vigu pole":"Complete a scan with faults first");
+    } else if (!g_cds.haveSpeed || !(g_cds.speed>=0 && g_cds.speed<=0.5)) {
+        g_armedAt=0;
+        snprintf(g_clearNotice,sizeof(g_clearNotice),"%s",g_langEt?"Auto peab seisma":"Vehicle must be stopped with speed available");
+    } else if (!g_armedAt || now-g_armedAt>8000 || g_armedScan!=h) {
+        g_armedAt=now; g_armedScan=h;
+    } else if (now-g_armedAt>=500) {
+        g_armedAt=0;
+        if (ds_clear::send(now,h)) {
+            g_clearId=now;
+            snprintf(g_clearNotice,sizeof(g_clearNotice),"Waiting for DriveStats...");
+        } else snprintf(g_clearNotice,sizeof(g_clearNotice),"Could not queue request");
+    }
+    refreshFaultLists(false);
+    return true;
+}
+
 static bool onSelectEcu(void*, const bmw::Parcel& p) {
+    g_armedAt=0;
+    g_faultPage=0;
     const unsigned n = p.size();
     const unsigned char* d = p.getRawData();
     if (d && n >= 4) {
         const unsigned char* v = d + n - 4;
         int row = (int)((unsigned)v[0] << 24 | (unsigned)v[1] << 16 | (unsigned)v[2] << 8 | (unsigned)v[3]);
-        if (g_faultScan.faulty > 0) {
-            if (row == 0) {
-                sendCmd("clear_dtc all");
-                refreshFaultLists(true);
-                return true;
-            }
-            row -= 1;
-        }
         if (row >= 0 && row < g_faultScan.ecuCount) g_selectedEcu = row;
     }
     g_shownFaultListHash = 0;
@@ -997,7 +1227,16 @@ static bool onSelectEcu(void*, const bmw::Parcel& p) {
     return true;
 }
 
-static bool onFaultRowClick(void*, const bmw::Parcel&) {
+static bool onFaultRowClick(void*, const bmw::Parcel& p) {
+    const unsigned n=p.size();
+    const unsigned char* raw=p.getRawData();
+    if (g_activePage!=85u || !raw || n<4 || !g_faultText.last) return true;
+    const unsigned char* v=raw+n-4;
+    if (v[0] || v[1] || v[2] || v[3]>=g_faultText.n) return true;
+    if (v[3]==g_faultText.prevRow) --g_faultPage;
+    else if (v[3]==g_faultText.nextRow) ++g_faultPage;
+    else return true;
+    refreshFaultLists(true);
     return true;
 }
 
@@ -1055,8 +1294,14 @@ public:
             int fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0644);
             if (fd >= 0) close(fd);
         }
+        const long long before=nowMs();
+        const bool onDpf=updateDpfFocus(before);
         refreshModels();
         unsigned nextMs = (g_activePage != 0u) ? (unsigned)kRateMs[g_rateIdx] : 1000u;
+        if (onDpf) {
+            long long remaining=ds_dpf::STEP_MS-(nowMs()-before);
+            nextMs=remaining>50 ? (unsigned)remaining : 50u;
+        }
         g_app->post(this, nextMs);
     }
 };
@@ -1094,6 +1339,7 @@ static void* createApp(void* disp, const char* name, const void* b1, const void*
     bmw::ActionDelegate dUds    = {&g_cds, onRefreshUds};
     bmw::ActionDelegate dPerf   = {&g_cds, onResetPerf};
     bmw::ActionDelegate dDtc    = {&g_cds, onScanDtc};
+    bmw::ActionDelegate dClear  = {&g_cds, onClearDtc};
     bmw::ActionDelegate dSelEcu = {&g_cds, onSelectEcu};
     bmw::ActionDelegate dFltRow = {&g_cds, onFaultRowClick};
     bmw::ActionDelegate dFsNext = {&g_cds, onFsNext};
@@ -1112,6 +1358,7 @@ static void* createApp(void* disp, const char* name, const void* b1, const void*
     g_app->addHandler(31u, dUds);
     g_app->addHandler(41u, dPerf);
     g_app->addHandler(81u, dDtc);
+    g_app->addHandler(87u, dClear);
     g_app->addHandler(83u, dSelEcu);
     g_app->addHandler(86u, dFltRow);
     g_app->addHandler(122u, dTurbo);
@@ -1147,7 +1394,7 @@ static void* createApp(void* disp, const char* name, const void* b1, const void*
 
     g_app->start();
     if (g_langEt) applyLanguageTexts();
-    else applyRateText();
+    else { applyRateText(); applyPowertrainTexts(true); }
     launchBootScript();
 
     g_ticker = new (std::nothrow) Ticker();
@@ -1156,9 +1403,12 @@ static void* createApp(void* disp, const char* name, const void* b1, const void*
 }
 
 static void destroyApp(void* app) {
+    if (g_dpfStamp) { unlink(ds_dpf::kPage); g_dpfStamp=0; }
     ds_speedlock::uninstall();
     if (app && app == g_app) {
         g_app->stop();
+        g_dtcDb.release();
+        g_dbTried=false;
         delete g_app;
         g_app = NULL;
     }

@@ -21,6 +21,7 @@
       <raAction id="81"/>
       <combinedAction id="82"><actions><raAction id="83"/><hmiAction id="84" target="85"/></actions></combinedAction>
       <raAction id="86"/>
+      <raAction id="87"/>
       <raAction id="122"/>
       <raAction id="962"/>
       <raAction id="965"/>
@@ -62,6 +63,7 @@
       <textIdModel id="801" textId="801" preinst="false"/>
       <raDataModel id="802"/>
       <raListModel id="803"/>
+      <textIdModel id="804" textId="804" preinst="false"/>
       <textIdModel id="850" textId="850" preinst="false"/>
       <raDataModel id="852"/>
       <raListModel id="854"/>
@@ -85,10 +87,10 @@
           <label id="110" model="103" text=""><properties><property id="1" value="true"/><property id="2" value="false"/></properties></label>
           <button id="119" action="18" model="1090" text="Car X-Ray (Live Overview)"/>
           <button id="111" action="11" model="101" text="Fuel History (1 km / 10 km)"/>
-          <button id="112" action="12" model="102" text="Engine &amp; DPF (N47 / N57)"/>
+          <button id="112" action="12" model="102" text="Engine &amp; Gearbox"/>
           <button id="113" action="13" model="104" text="Performance Timer (0-100)"/>
           <button id="114" action="14" model="105" text="Sport &amp; Turbo (Boost / G)"/>
-          <button id="115" action="15" model="106" text="Injectors (N47 / N57)"/>
+          <button id="115" action="15" model="106" text="Cylinder Balance"/>
           <button id="116" action="16" model="107" text="Battery &amp; IBS"/>
           <button id="117" action="17" model="108" text="Fault Codes (DTC Reader)"/>
           <button id="121" action="122" model="1096" text="Live Rate: 1.0s (Normal)"/>
@@ -113,8 +115,8 @@
         </components>
       </hmiState>
 
-      <!-- Engine & DPF (page 30): Full-color visual BMW telemetry card + Refresh button -->
-      <hmiState id="30" parentId="10" textModel="300" text="Engine &amp; DPF">
+      <!-- Engine overview, with DPF measurements on diesel profiles -->
+      <hmiState id="30" parentId="10" textModel="300" text="Engine &amp; Gearbox">
         <components>
           <image id="320" model="210">
             <properties>
@@ -158,8 +160,8 @@
         </components>
       </hmiState>
 
-      <!-- Injectors (page 60): 4/6-cyl smooth running corrections -->
-      <hmiState id="60" parentId="10" textModel="600" text="Injectors">
+      <!-- Cylinder balance, units and labels from the engine profile -->
+      <hmiState id="60" parentId="10" textModel="600" text="Cylinder Balance">
         <components>
           <image id="620" model="210">
             <properties>
@@ -197,6 +199,7 @@
         <components>
           <label id="810" model="802" text=""><properties><property id="1" value="true"/><property id="2" value="false"/></properties></label>
           <button id="816" action="81" model="801" text="Scan All Modules (Read-Only)"/>
+          <button id="817" action="87" model="804" text="Clear All Faults..."/>
           <list id="820" model="803" action="82"/>
         </components>
       </hmiState>

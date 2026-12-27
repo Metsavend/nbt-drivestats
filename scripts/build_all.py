@@ -26,7 +26,7 @@ def run(cmd, env):
     subprocess.check_call(cmd, env=env)
 
 
-def build_all():
+def build_qcc():
     env = qnx_env()
     qcc = r"C:\QNX650\host\win32\x86\usr\bin\qcc.EXE"
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
@@ -73,6 +73,22 @@ def build_all():
         "-o", str(BUILD_DIR / "nbt_dpf_probe"),
     ], env)
 
+def build_all():
+    from build_powertrain import compile_profiles
+    compile_profiles()
+    catalog = ROOT / "data/bmw-dtc.bin"
+    expected = "a4bb282c9a6a2ad40b3379b90d6a8ad9d4bc36b9b933425d53e671cffeefa31a"
+    if hashlib.sha256(catalog.read_bytes()).hexdigest() != expected:
+        raise ValueError("The included DriveStats fault dictionary has changed.")
+    env = qnx_env()
+    if "--local" in sys.argv:
+        from build_local import compile_local
+        compile_local(BUILD_DIR)
+        env = os.environ.copy()
+    else:
+        build_qcc()
+    shutil.copyfile(catalog, BUILD_DIR / "bmw-dtc.bin")
+
     # 5. Generate RHMI resources
     res_dir = BUILD_DIR / "resources"
     run([sys.executable, str(ROOT / "src" / "idrive" / "make_ds_resources.py"), str(res_dir)], env)
@@ -92,13 +108,14 @@ def build_all():
         (BUILD_DIR / "libNbtDriveStatsMain.so", "slot/libNbtDriveStatsMain.so", SLOT + "/libNbtDriveStatsMain.so", "755"),
         (BUILD_DIR / "nbt_drivestats_svc", "slot/nbt_drivestats_svc", SLOT + "/nbt_drivestats_svc", "755"),
         (BUILD_DIR / "nbt_dpf_probe", "slot/nbt_dpf_probe", SLOT + "/nbt_dpf_probe", "755"),
+        (BUILD_DIR / "bmw-dtc.bin", "slot/bmw-dtc.bin", SLOT + "/bmw-dtc.bin", "644"),
         (ROOT / "scripts" / "ds-boot.sh", "slot/ds-boot.sh", SLOT + "/ds-boot.sh", "755"),
         (res_dir / "NbtDriveStats.xml", "slot/NbtDriveStats.xml", SLOT + "/NbtDriveStats.xml", "644"),
         (res_dir / "NbtDriveStats_ALL_Texts.zip", "slot/NbtDriveStats_ALL_Texts.zip", SLOT + "/NbtDriveStats_ALL_Texts.zip", "644"),
         (res_dir / "NbtDriveStats_ALL_Images.zip", "slot/NbtDriveStats_ALL_Images.zip", SLOT + "/NbtDriveStats_ALL_Images.zip", "644"),
     ]
 
-    manifest = {"version": "0.1.0", "rt_dir": RT_DIR, "plugin_dir": PLUGIN_DIR, "files": []}
+    manifest = {"version": "0.5.0", "rt_dir": RT_DIR, "plugin_dir": PLUGIN_DIR, "files": []}
     for src, rel, target, mode in files:
         data = src.read_bytes()
         if rel.endswith(".sh"):

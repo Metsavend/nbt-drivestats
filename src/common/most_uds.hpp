@@ -141,7 +141,7 @@ public:
 
     int readDid(uint8_t ecu, uint16_t did, uint8_t* out, size_t outMax, int timeoutMs) {
         uint8_t req[3] = { 0x22, (uint8_t)(did >> 8), (uint8_t)(did & 0xFF) };
-        uint8_t rsp[128];
+        uint8_t rsp[256]; // DKG_10 returns 130 payload bytes plus the DID header
         int n = txrx(ecu, req, 3, rsp, sizeof(rsp), timeoutMs);
         if (n < 3) return -1;
         if (rsp[0] != 0x62 || rsp[1] != req[1] || rsp[2] != req[2]) return -2;
@@ -197,7 +197,7 @@ public:
         int n = txrx(ecu, fill, 8, rsp, sizeof(rsp), timeoutMs);
         if (n < 4 || rsp[0] != 0x6C || rsp[1] != 0x01 || rsp[2] != 0xF3 || rsp[3] != 0x03) return -1;
         n = txrx(ecu, rd, 3, rsp, sizeof(rsp), timeoutMs);
-        if (n < 3 + (int)len || rsp[0] != 0x62 || rsp[1] != 0xF3 || rsp[2] != 0x03) return -2;
+        if (n != 3 + (int)len || rsp[0] != 0x62 || rsp[1] != 0xF3 || rsp[2] != 0x03) return -2;
         if ((size_t)len > outMax) len = (uint8_t)outMax;
         if (len > 0 && out) memcpy(out, rsp + 3, len);
         return (int)len;

@@ -1,4 +1,5 @@
 build/
+release/
 local/
 installer/build/
 installer/dist/

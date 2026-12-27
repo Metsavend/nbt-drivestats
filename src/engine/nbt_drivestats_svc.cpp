@@ -7,11 +7,15 @@
  *        - 1 km interval (15 bars = last 15 km)
  *        - 10 km interval (15 bars = last 150 km)
  *      Persists both to /var/opt/hmi/data/rw/NbtDriveStatsRT/fuel_history.dat.
- *   3. Polls BMW N47 / N57 DDE (0x12) + ZF 8HP EGS (0x18) via read-only HSFZ UDS (0x22).
+ *   3. Selects engine and gearbox measurements from the controllers' F150 IDs.
  *   4. Atomically writes /fs/ram3/nbt-ds-state.txt for ds_plugin.cpp to render on iDrive.
  */
 #include "../common/hsfz_ecu.h"
 #include "../common/most_uds.hpp"
+#include "../common/ds_clear.hpp"
+#include "../common/ds_valid.hpp"
+#include "powertrain.hpp"
+#include "../common/ds_dpf_clock.hpp"
 #include <errno.h>
 #include <math.h>
 #include <signal.h>
@@ -33,11 +37,6 @@ static const int kMaxBars = 15;
 static volatile sig_atomic_t g_stop = 0;
 static MostUds g_mostUds;
 static int g_fastPollMs = 1000;
-
-static int udsReadObdPid(int s, uint8_t ecu, uint8_t pid, unsigned char* out, size_t outMax, int ms) {
-    if (s < 0) { usleep(g_fastPollMs <= 500 ? 15000 : 60000); return g_mostUds.readObdPid(ecu, pid, out, outMax, ms); }
-    return hsfz_read_obd_pid(s, ecu, pid, out, outMax, ms);
-}
 
 static int udsReadDid(int s, uint8_t ecu, uint16_t did, unsigned char* out, size_t outMax, int ms) {
     if (s < 0) { usleep(g_fastPollMs <= 500 ? 15000 : 60000); return g_mostUds.readDid(ecu, did, out, outMax, ms); }
@@ -162,6 +161,8 @@ static void loadHistory(FuelRing& r1, FuelRing& r10) {
 }
 
 struct CdsData {
+    bool haveSpeed;
+    unsigned valid;
     double speedKmh;
     int haveCons;
     unsigned consRaw;
@@ -174,11 +175,17 @@ struct CdsData {
 };
 
 static bool readCds(CdsData& out) {
+    out.haveSpeed=false;
     FILE* f = fopen(kCdsFile, "r");
     if (!f) return false;
     char line[256];
     while (fgets(line, sizeof(line), f)) {
-        if (strncmp(line, "speed=", 6) == 0) out.speedKmh = atof(line + 6);
+        if (strncmp(line, "speed=", 6) == 0) {
+            char* end=0;
+            out.speedKmh=strtod(line+6,&end);
+            out.haveSpeed=end!=line+6 && (*end=='\n' || *end==0) && out.speedKmh>=0 && out.speedKmh<500;
+        }
+        else if (strncmp(line,"cds_valid=",10)==0) out.valid=(unsigned)strtoul(line+10,NULL,10);
         else if (strncmp(line, "cons=", 5) == 0) { out.consRaw = (unsigned)strtoul(line + 5, NULL, 10); out.haveCons = 1; }
         else if (strncmp(line, "avg1=", 5) == 0) out.avg1 = atof(line + 5);
         else if (strncmp(line, "range=", 6) == 0) out.rangeKm = atof(line + 6);
@@ -192,6 +199,13 @@ static bool readCds(CdsData& out) {
 }
 
 struct UdsData {
+    unsigned sgbd,valid,injMask;
+    double diffHpa,sootLoadG;
+    power::Cache readings;
+    unsigned phase;
+    unsigned gearId,secondId;
+    long long retryEngine,retryGear,retrySecond;
+    double rpm,engineCoolant,engineOil;
     bool connected;
     char zgwIp[32];
     double sootG;
@@ -211,115 +225,217 @@ struct UdsData {
     double iatC;
     double ambC;
     int cylCount;
-    double injCorr[6];
+    double injCorr[12];
     bool dtcScanned;
     int dtcCount;
     char dtcEcu[6][8];
     unsigned int dtcCode[6];
     unsigned char dtcStatus[6];
-    bool probeDone;
-    char probeSummary[1024];
 };
 
-static void runDidProbe(UdsData& u) {
-    char err[64];
-    bool useMost = g_mostUds.ready();
-    int s = -1;
-    if (!useMost) {
-        if (u.zgwIp[0]) s = hsfz_connect(u.zgwIp, HSFZ_PORT, 800, err, sizeof(err));
-        if (s < 0) {
-            char disc[32] = "";
-            if (hsfz_discover_zgw(disc, sizeof(disc), 600))
-                s = hsfz_connect(disc, HSFZ_PORT, 800, err, sizeof(err));
-        }
-        if (s < 0) return;
+/* Missing replies are retried at a bounded interval. A well-formed unknown
+ * identity never falls through to another variant's measurement list. */
+static unsigned readIdentity(int s,unsigned address) {
+    unsigned char b[64];
+    int n=udsReadDid(s,address,0xF150,b,sizeof(b),500);
+    return power::parseF150(b,n);
+}
+static void identifyPowertrain(int s,UdsData& u,long long now) {
+    using namespace power;
+    Cache& c=u.readings;
+    if (!u.sgbd && now>=u.retryEngine) {
+        u.sgbd=readIdentity(s,HSFZ_ECU_DDE);
+        c.engine=identify(HSFZ_ECU_DDE,u.sgbd);
+        u.retryEngine=now+5000;
     }
-
-    size_t pos = 0;
-    pos += (size_t)snprintf(u.probeSummary + pos, sizeof(u.probeSummary) - pos,
-                            "via=%s", useMost ? "MOST" : "HSFZ");
-
-    unsigned char b[32];
-    FILE* plog = fopen("/fs/ram3/nbt-ds-probe.log", "w");
-    if (plog) fprintf(plog, "=== DriveStats Read-Only UDS/OBD Probe (via=%s) ===\n", useMost ? "MOST" : "HSFZ");
-
-    static const uint8_t kObdPids[] = {
-        0x04, 0x05, 0x0B, 0x0C, 0x0F, 0x10, 0x11, 0x23, 0x33, 0x3C, 0x42, 0x46, 0x5C, 0x6B, 0x78, 0x7A, 0x7C
-    };
-    for (size_t i = 0; i < sizeof(kObdPids); ++i) {
-        int n = udsReadObdPid(s, HSFZ_ECU_DDE, kObdPids[i], b, sizeof(b), 250);
-        if (n > 0) {
-            if (plog) {
-                fprintf(plog, "OBD P%02X (%d B):", kObdPids[i], n);
-                for (int j = 0; j < n && j < 16; ++j) fprintf(plog, " %02X", b[j]);
-                fprintf(plog, "\n");
-            }
-            if (pos + 24 < sizeof(u.probeSummary)) {
-                pos += (size_t)snprintf(u.probeSummary + pos, sizeof(u.probeSummary) - pos, " P%02X=", kObdPids[i]);
-                for (int j = 0; j < n && j < 4 && pos + 4 < sizeof(u.probeSummary); ++j)
-                    pos += (size_t)snprintf(u.probeSummary + pos, sizeof(u.probeSummary) - pos, "%02X", b[j]);
-            }
+    if (!u.gearId && now>=u.retryGear) {
+        u.gearId=readIdentity(s,HSFZ_ECU_EGS);
+        c.gearbox=identify(HSFZ_ECU_EGS,u.gearId);
+        u.retryGear=now+30000;
+    }
+    if (c.engine && !u.secondId && now>=u.retrySecond && identify(0x13,u.sgbd)) {
+        u.secondId=readIdentity(s,0x13);
+        u.retrySecond=now+30000;
+        if (u.secondId==u.sgbd) {
+            c.second=identify(0x13,u.secondId);
+            for (unsigned i=CYL1;i<COUNT;++i) c.seen[i]=0;
         }
     }
-
-    struct ProbeItem { uint8_t ecu; uint16_t did; };
-    static const ProbeItem kDids[] = {
-        /* DDE 0x12: Bosch DDE7/DDE8 known F-series ranges (DPF, injectors, IBS, rail, boost) */
-        {0x12, 0x4021}, {0x12, 0x4022}, {0x12, 0x4023}, {0x12, 0x402A}, {0x12, 0x402B}, {0x12, 0x402C},
-        {0x12, 0x4501}, {0x12, 0x4511}, {0x12, 0x4512}, {0x12, 0x4513}, {0x12, 0x4514}, {0x12, 0x4515}, {0x12, 0x4516},
-        {0x12, 0x4601}, {0x12, 0x4602}, {0x12, 0x4603}, {0x12, 0x4604}, {0x12, 0x4605}, {0x12, 0x4606},
-        {0x12, 0x4201}, {0x12, 0x4202}, {0x12, 0x4203}, {0x12, 0x4204}, {0x12, 0x4205}, {0x12, 0x4206},
-        /* JBBF (0x00) & FEM/BDC (0x40): Battery IBS SoC%, Current, Temp */
-        {0x00, 0x4020}, {0x00, 0x4021}, {0x00, 0x4022}, {0x00, 0x4023}, {0x00, 0x4024}, {0x00, 0xD100}, {0x00, 0xD101},
-        {0x40, 0x4020}, {0x40, 0x4021}, {0x40, 0x4022}, {0x40, 0x4023}, {0x40, 0xD100}, {0x40, 0xD101},
-        {0x12, 0x4207}, {0x12, 0x4208}, {0x12, 0x4209}, {0x12, 0x420A}, {0x12, 0x420B}, {0x12, 0x420C},
-        /* MEVD172 petrol (N20/N55/S55) & DDE7 list DIDs (ref: Kamil Bugla / myNBT-iD4-Apps, GPL-3.0) */
-        {0x12, 0x4300}, {0x12, 0x4402}, {0x12, 0x4807}, {0x12, 0x4AB1}, {0x12, 0x580F},
-        {0x12, 0x4841}, {0x12, 0x4CF0},
-        {0x12, 0x4301}, {0x12, 0x4302}, {0x12, 0x4303}, {0x12, 0x4304}, {0x12, 0x4305}, {0x12, 0x4306},
-        {0x12, 0x4403}, {0x12, 0x4404}, {0x12, 0x4405}, {0x12, 0x4406},
-        {0x12, 0x4600}, {0x12, 0x4601}, {0x12, 0x4602}, {0x12, 0x4603}, {0x12, 0x4604}, {0x12, 0x4605},
-        {0x12, 0x4A00}, {0x12, 0x4A01}, {0x12, 0x4A02}, {0x12, 0x4A03}, {0x12, 0x4A04},
-        {0x12, 0xD000}, {0x12, 0xD001}, {0x12, 0xD002}, {0x12, 0xD003}, {0x12, 0xD004}, {0x12, 0xD005},
-        {0x12, 0xD006}, {0x12, 0xD007}, {0x12, 0xD008}, {0x12, 0xD010}, {0x12, 0xD011}, {0x12, 0xD012},
-        {0x12, 0xD013}, {0x12, 0xD014}, {0x12, 0xD015}, {0x12, 0xD020}, {0x12, 0xD100}, {0x12, 0xD101},
-        /* EGS 0x18 (ZF 8HP ATF oil temp & live status) */
-        {0x18, 0x2000}, {0x18, 0x2004}, {0x18, 0x2005}, {0x18, 0x2006}, {0x18, 0x2007}, {0x18, 0x2008},
-        {0x18, 0x2010}, {0x18, 0x2015}, {0x18, 0x201A}, {0x18, 0x4003}, {0x18, 0x4004}, {0x18, 0x4005},
-        {0x18, 0xD000}, {0x18, 0xD006}, {0x18, 0xD007}, {0x18, 0xD010}, {0x18, 0xDA12},
-        /* JBBF 0x00 / ZGW 0x10 / CAS 0x40 (Battery IBS SoC / Current) */
-        {0x00, 0x4002}, {0x00, 0x4003}, {0x00, 0x4004}, {0x00, 0x4005}, {0x00, 0xD002}, {0x00, 0xD003},
-        {0x10, 0x4000}, {0x10, 0x4001}, {0x10, 0xD000}, {0x10, 0xD001},
-        {0x40, 0x4001}, {0x40, 0x4002}, {0x40, 0xD001}, {0x40, 0xD002},
-        /* VTG 0x19 (xDrive ATC35L/ATC45L live clutch engagement / torque / wear) */
-        {0x19, 0x2000}, {0x19, 0x2001}, {0x19, 0x2002}, {0x19, 0x2003}, {0x19, 0x2004},
-        {0x19, 0x4000}, {0x19, 0x4001}, {0x19, 0x4002}, {0x19, 0x4003},
-        {0x19, 0xD000}, {0x19, 0xD001}, {0x19, 0xD002}, {0x19, 0xD003}
-    };
-    for (size_t i = 0; i < sizeof(kDids) / sizeof(kDids[0]); ++i) {
-        int n = udsReadDid(s, kDids[i].ecu, kDids[i].did, b, sizeof(b), 200);
-        if (n > 0) {
-            if (plog) {
-                fprintf(plog, "UDS %02X:%04X (%d B):", kDids[i].ecu, kDids[i].did, n);
-                for (int j = 0; j < n && j < 16; ++j) fprintf(plog, " %02X", b[j]);
-                fprintf(plog, "\n");
-            }
-            if (pos + 24 < sizeof(u.probeSummary)) {
-                pos += (size_t)snprintf(u.probeSummary + pos, sizeof(u.probeSummary) - pos,
-                                        " %02X:%04X=", kDids[i].ecu, kDids[i].did);
-                for (int j = 0; j < n && j < 6 && pos + 4 < sizeof(u.probeSummary); ++j)
-                    pos += (size_t)snprintf(u.probeSummary + pos, sizeof(u.probeSummary) - pos, "%02X", b[j]);
-            }
-        }
-    }
-    if (plog) fclose(plog);
-    if (s >= 0) close(s);
-    u.probeDone = true;
-    printf("[DriveStats Probe] %s\n", u.probeSummary);
-    fflush(stdout);
 }
 
-static void pollUds(UdsData& u, bool includeSlow) {
+static void readValue(int s,UdsData& u,unsigned key,int timeout=500) {
+    using namespace power;
+    Cache& c=u.readings;
+    const Field* f=c.field(key);
+    if (g_stop || !f || !f->width) return;
+    unsigned char b[256];
+    const unsigned addr=c.source(key)->address;
+    const int n=c.indirect(key)?
+        udsReadDidList(s,addr,f->did,f->bytes(),b,sizeof(b),timeout):
+        udsReadDid(s,addr,f->did,b,sizeof(b),timeout);
+    const long long now=nowMs();
+    if (f->did==0xAC46) {
+        // All three IBS measurements share a single response and validity flag.
+        const unsigned keys[]={BAT,AMPS,BAT_TEMP};
+        for (int i=0;i<3;++i)
+            if (!c.accept(keys[i],b,n,now)) c.seen[keys[i]]=0;
+    } else c.accept(key,b,n,now);
+}
+
+/* Retain the proven DDE7 temporary measurement list only on matching
+ * profiles. Packed fields, secondary ECUs and all direct reads stay separate. */
+static void readGroup(int s,UdsData& u,unsigned first,unsigned second) {
+    if (g_stop) return;
+    power::Cache& c=u.readings;
+    if (!c.indirect(first) || !c.indirect(second) ||
+        c.source(first)!=c.engine || c.source(second)!=c.engine) {
+        readValue(s,u,first);
+        if (!c.field(first) || !c.field(second) || c.source(first)!=c.source(second) ||
+            c.field(first)->did!=c.field(second)->did) readValue(s,u,second);
+        return;
+    }
+    const power::Field& a=*c.field(first);
+    const power::Field& b=*c.field(second);
+    unsigned char clear[]={0x2c,3,0xf3,3};
+    unsigned char fill[]={0x2c,1,0xf3,3,(unsigned char)(a.did>>8),(unsigned char)a.did,1,a.bytes(),
+                          (unsigned char)(b.did>>8),(unsigned char)b.did,1,b.bytes()};
+    unsigned char read[]={0x22,0xf3,3}, out[64];
+    int n;
+    for (int step=0;step<3;++step) {
+        unsigned char* data=step==0?clear:step==1?fill:read;
+        int len=step==0?sizeof(clear):step==1?sizeof(fill):sizeof(read);
+        n=s<0?g_mostUds.txrx(HSFZ_ECU_DDE,data,len,out,sizeof(out),500)
+             :hsfz_uds_request(s,HSFZ_ECU_DDE,data,len,out,sizeof(out),500);
+        if (n<0) return;
+        if (step==0 && !((n==4 && out[0]==0x6c && out[1]==3 && out[2]==0xf3 && out[3]==3) ||
+                         (n==3 && out[0]==0x7f && out[1]==0x2c && out[2]==0x31))) return;
+        if (step==1 && !(n==4 && out[0]==0x6c && out[1]==1 && out[2]==0xf3 && out[3]==3)) {
+            if (n==3 && out[0]==0x7f && out[1]==0x2c && (out[2]==0x31 || out[2]==0x13)) {
+                readValue(s,u,first); readValue(s,u,second);
+            }
+            return;
+        }
+    }
+    if (n!=3+a.bytes()+b.bytes() || out[0]!=0x62 || out[1]!=0xf3 || out[2]!=3) return;
+    const long long now=nowMs();
+    u.readings.accept(first,out+3,a.bytes(),now);
+    u.readings.accept(second,out+3+a.bytes(),b.bytes(),now);
+}
+
+static void pollPowertrain(int s,UdsData& u) {
+    using namespace power;
+    Cache& c=u.readings;
+    if (!u.phase) {
+        readValue(s,u,BARO);
+        if (!c.cylinders()) readValue(s,u,CYLINDERS);
+        readValue(s,u,SOC,550);
+    }
+    if (g_stop || access(ds_clear::kReq,F_OK)==0) return;
+    readGroup(s,u,INTAKE,RAIL);
+    if (c.engine && c.engine->family==1) {
+        // Retain the 8-phase R3 sweep and its pause outside the DPF view.
+        usleep(250000);
+        switch (u.phase) {
+        case 0: readGroup(s,u,LOAD_G,ASH); break;
+        case 1: readGroup(s,u,TEMP,DIST); break;
+        case 2: readGroup(s,u,SOOT,DIFF); break;
+        case 3: readGroup(s,u,BAT,MODE); break;
+        case 4: readGroup(s,u,CYL1,CYL2); break;
+        case 5: readGroup(s,u,CYL3,CYL4); break;
+        case 6: readGroup(s,u,AMPS,BAT_TEMP); break;
+        case 7: readGroup(s,u,CYL5,CYL6); break;
+        }
+        if (u.phase==6) readValue(s,u,SOC,550);
+        if (u.phase==0 || u.phase==4) readGroup(s,u,RPM,AIR_TEMP);
+        if (u.phase==2 || u.phase==7) readGroup(s,u,COOLANT,OIL);
+    } else if (c.engine) {
+        readValue(s,u,RPM);
+        switch (u.phase%4) {
+        case 0: readGroup(s,u,BAT,AIR_TEMP); break;
+        case 1: readGroup(s,u,COOLANT,OIL); break;
+        case 2: readGroup(s,u,AMPS,BAT_TEMP); break;
+        case 3: readValue(s,u,BAT); break;
+        }
+        unsigned pairs=(c.cylinders()+1)/2;
+        if (pairs) {
+            unsigned k=CYL1+2*(u.phase%pairs);
+            readGroup(s,u,k,k+1);
+        }
+    }
+    if (u.phase==0 || u.phase==4) readValue(s,u,GBOX,400);
+    if (u.phase==2) readValue(s,u,HISTORY,550);
+    u.phase=(u.phase+1)%8;
+}
+
+static void pollGearText(int s,UdsData& u,bool pageView) {
+    using namespace power;
+    for (unsigned key=GEAR;key<=(pageView?GEAR:LOCK);++key) {
+        const Field* f=u.readings.field(key);
+        if (g_stop || !f || f->width) continue;
+        unsigned char b[64];
+        int n=udsReadDid(s,HSFZ_ECU_EGS,f->did,b,sizeof(b)-1,pageView?150:350);
+        if (n<1) continue;
+        b[n]=0;
+        int j=0;
+        while (j<n && b[j]>=32 && b[j]<127 && b[j]!=',') ++j;
+        if (!j || (j<n && b[j])) continue;
+        const char* text=(const char*)b;
+        if (key==GEAR) {
+            if (text[0]>='1' && text[0]<='9') snprintf(u.egsGear,sizeof(u.egsGear),"%cG",text[0]);
+            else if (strchr("RrNnPp",text[0])) snprintf(u.egsGear,sizeof(u.egsGear),"%c",text[0]&~32);
+            else snprintf(u.egsGear,sizeof(u.egsGear),"%.6s",text);
+        } else {
+            const char* label=text;
+            if (strstr(text,"geschlossen") || strstr(text,"zu") || strstr(text,"LOCK")) label="LOCK";
+            else if (strstr(text,"schlupf") || strstr(text,"geregelt") || strstr(text,"SLIP")) label="SLIP";
+            else if (strstr(text,"geoeffnet") || strstr(text,"offen") || strstr(text,"OPEN")) label="OPEN";
+            snprintf(u.egsLockup,sizeof(u.egsLockup),"%.6s",label);
+        }
+        u.readings.seen[key]=nowMs();
+    }
+}
+
+static bool dpfPageLive(long long now) {
+    FILE* f=fopen(ds_dpf::kPage,"r");
+    if (!f) return false;
+    long long stamp=0;
+    int parsed=fscanf(f,"%lld",&stamp);
+    fclose(f);
+    return parsed==1 && ds_dpf::live(stamp,now);
+}
+
+/* A "true" result delegates just the scheduled gear read to pollUds.
+ * The pressure job never waits behind the normal eight-phase sweep. */
+static bool pollDpfView(int s,UdsData& u,ds_dpf::Clock& clock) {
+    using namespace power;
+    static const unsigned companions[]={BARO,SOOT,LOAD_G,ASH,DIST,BAT,MODE,AMPS,BAT_TEMP,AIR_TEMP,COOLANT,OIL,RPM};
+    switch (clock.job()) {
+    case ds_dpf::PRESSURE_TEMP:
+        readGroup(s,u,DIFF,TEMP);
+        break;
+    case ds_dpf::PRESSURE_AUX:
+        readGroup(s,u,DIFF,companions[clock.companion++%(sizeof(companions)/sizeof(companions[0]))]);
+        break;
+    case ds_dpf::INTAKE_RAIL:
+        readGroup(s,u,INTAKE,RAIL);
+        break;
+    case ds_dpf::AUX:
+        switch ((clock.other++)%8) {
+        case 0: case 2: case 4: case 6: return true;
+        case 1: readValue(s,u,SOC,150); break;
+        case 3: readValue(s,u,GBOX,150); break;
+        case 5:
+            if (u.readings.field(HISTORY)) readValue(s,u,HISTORY,150);
+            else readGroup(s,u,CYL1,CYL2);
+            break;
+        case 7: readGroup(s,u,CYL3,CYL4); break;
+        }
+        break;
+    }
+    return false;
+}
+
+static void pollUds(UdsData& u,ds_dpf::Clock* view) {
     char err[64];
     bool useMost = g_mostUds.ready();
     int s = -1;
@@ -335,190 +451,22 @@ static void pollUds(UdsData& u, bool includeSlow) {
         if (s < 0) {
             u.zgwIp[0] = '\0';
             u.connected = false;
+            u.valid=0; u.injMask=0;
+            memset(u.readings.seen,0,sizeof(u.readings.seen));
             return;
         }
     }
 
-    unsigned char b[32];
-    int n;
-    bool any = false;
-    static int baroKpa = 100;
-
-    /* === FAST LIVE TIER: Boost, Rail, ZF 8HP Gear (+ BattV & Lockup when >= 1s or slow cycle) === */
-    const bool turboFast = (g_fastPollMs <= 500) && !includeSlow;
-    n = udsReadObdPid(s, HSFZ_ECU_DDE, 0x0B, b, sizeof(b), turboFast ? 180 : 350);
-    if (n >= 1) {
-        u.boostBar = ((double)b[0] - (double)baroKpa) * 0.01;
-        any = true;
+    if (!view) identifyPowertrain(s,u,nowMs());
+    if (view) {
+        if (pollDpfView(s,u,*view)) pollGearText(s,u,true);
     } else {
-        /* Petrol BMW (MEVD172: N20/N55/S55) fallback DID 0x4205 (raw * 0.078125 hPa; ref: myNBT-iD4-Apps) */
-        n = udsReadDid(s, HSFZ_ECU_DDE, 0x4205, b, sizeof(b), turboFast ? 180 : 350);
-        if (n >= 2) {
-            double hpa = (double)(((unsigned)b[0] << 8) | b[1]) * 0.078125;
-            if (hpa >= 200.0 && hpa <= 4500.0) {
-                u.boostBar = (hpa - (double)baroKpa * 10.0) * 0.001;
-                any = true;
-            }
-        }
+        pollPowertrain(s,u);
+        pollGearText(s,u,false);
     }
-    n = udsReadObdPid(s, HSFZ_ECU_DDE, 0x23, b, sizeof(b), turboFast ? 180 : 350);
-    if (n >= 2) { u.railBar = (((unsigned)b[0] << 8) | b[1]) * 0.1; any = true; }
-    if (!turboFast) {
-        n = udsReadObdPid(s, HSFZ_ECU_DDE, 0x42, b, sizeof(b), 350);
-        if (n >= 2) { u.battV = (((unsigned)b[0] << 8) | b[1]) * 0.001; any = true; }
-    }
-
-    n = udsReadDid(s, HSFZ_ECU_EGS, 0x4004, b, sizeof(b) - 1, turboFast ? 180 : 350);
-    if (n >= 1) {
-        b[n] = 0;
-        const char* gs = (const char*)b;
-        if (gs[0] >= '1' && gs[0] <= '8') snprintf(u.egsGear, sizeof(u.egsGear), "%cG", gs[0]);
-        else if (strstr(gs, "R") || strstr(gs, "r")) snprintf(u.egsGear, sizeof(u.egsGear), "R");
-        else if (strstr(gs, "N") || strstr(gs, "n")) snprintf(u.egsGear, sizeof(u.egsGear), "N");
-        else if (strstr(gs, "P") || strstr(gs, "p")) snprintf(u.egsGear, sizeof(u.egsGear), "P");
-        else snprintf(u.egsGear, sizeof(u.egsGear), "%.6s", gs);
-        any = true;
-    }
-
-    n = udsReadDid(s, HSFZ_ECU_EGS, 0x4003, b, sizeof(b) - 1, 350);
-    if (n >= 2) {
-        b[n] = 0;
-        const char* lk = (const char*)b;
-        if (strstr(lk, "geschlossen") || strstr(lk, "zu") || strstr(lk, "LOCK"))
-            snprintf(u.egsLockup, sizeof(u.egsLockup), "LOCK");
-        else if (strstr(lk, "schlupf") || strstr(lk, "geregelt") || strstr(lk, "SLIP"))
-            snprintf(u.egsLockup, sizeof(u.egsLockup), "SLIP");
-        else if (strstr(lk, "geoeffnet") || strstr(lk, "offen") || strstr(lk, "OPEN"))
-            snprintf(u.egsLockup, sizeof(u.egsLockup), "OPEN");
-        else
-            snprintf(u.egsLockup, sizeof(u.egsLockup), "%.6s", lk);
-        any = true;
-    }
-
-    if (!includeSlow) {
-        if (s >= 0) close(s);
-        if (any) u.connected = true;
-        return;
-    }
-
-    /* === SLOW 10s DIAGNOSTICS TIER: Baro, DPF, Temps, EGS Oil, Injectors, IBS === */
-    n = udsReadObdPid(s, HSFZ_ECU_DDE, 0x33, b, sizeof(b), 500);
-    if (n >= 1 && b[0] >= 70 && b[0] <= 115) {
-        baroKpa = (int)b[0];
-        any = true;
-    } else {
-        /* Petrol BMW (MEVD172) fallback ambient pressure DID 0x4201 (raw * 0.0390625 hPa; ref: myNBT-iD4-Apps) */
-        n = udsReadDid(s, HSFZ_ECU_DDE, 0x4201, b, sizeof(b), 500);
-        if (n >= 2) {
-            double kpa = (double)(((unsigned)b[0] << 8) | b[1]) * 0.00390625;
-            if (kpa >= 50.0 && kpa <= 115.0) { baroKpa = (int)(kpa + 0.5); any = true; }
-        }
-    }
-    n = udsReadObdPid(s, HSFZ_ECU_DDE, 0x3C, b, sizeof(b), 500);
-    if (n >= 2) { u.dpfTempC = (((unsigned)b[0] << 8) | b[1]) * 0.1 - 40.0; any = true; }
-    n = udsReadObdPid(s, HSFZ_ECU_DDE, 0x0F, b, sizeof(b), 500);
-    if (n >= 1) { u.iatC = (double)b[0] - 40.0; any = true; }
-    n = udsReadObdPid(s, HSFZ_ECU_DDE, 0x46, b, sizeof(b), 500);
-    if (n >= 1) { u.ambC = (double)b[0] - 40.0; any = true; }
-
-    /* DDE 0x12: DPF soot mass (try 0x4530 then 0x5821) */
-    n = udsReadDid(s, HSFZ_ECU_DDE, 0x4530, b, sizeof(b), 600);
-    if (n < 2) n = udsReadDid(s, HSFZ_ECU_DDE, 0x5821, b, sizeof(b), 600);
-    if (n >= 2) { u.sootG = (((unsigned)b[0] << 8) | b[1]) * 0.01; any = true; }
-
-    /* DDE 0x12: DPF ash mass */
-    n = udsReadDid(s, HSFZ_ECU_DDE, 0x4531, b, sizeof(b), 600);
-    if (n < 2) n = udsReadDid(s, HSFZ_ECU_DDE, 0x5822, b, sizeof(b), 600);
-    if (n >= 2) { u.ashG = (((unsigned)b[0] << 8) | b[1]) * 0.01; any = true; }
-
-    /* DDE 0x12: Exhaust temp before DPF */
-    n = udsReadDid(s, HSFZ_ECU_DDE, 0x4532, b, sizeof(b), 600);
-    if (n < 2) n = udsReadDid(s, HSFZ_ECU_DDE, 0x5824, b, sizeof(b), 600);
-    if (n >= 2) { u.dpfTempC = (((unsigned)b[0] << 8) | b[1]) * 0.1 - 273.15; any = true; }
-
-    /* DDE 0x12: Distance since last regen */
-    n = udsReadDid(s, HSFZ_ECU_DDE, 0x4534, b, sizeof(b), 600);
-    if (n < 2) n = udsReadDid(s, HSFZ_ECU_DDE, 0x5826, b, sizeof(b), 600);
-    if (n >= 2) { u.lastRegenKm = (double)(((unsigned)b[0] << 8) | b[1]); any = true; }
-
-    /* DDE 0x12: Regen active status */
-    n = udsReadDid(s, HSFZ_ECU_DDE, 0x4535, b, sizeof(b), 600);
-    if (n < 1) n = udsReadDid(s, HSFZ_ECU_DDE, 0x5825, b, sizeof(b), 600);
-    if (n >= 1) { u.regenActive = (b[0] != 0) ? 1 : 0; any = true; }
-
-    /* DDE 0x12: Fallback Boost / Rail / Battery DIDs */
-    n = udsReadDid(s, HSFZ_ECU_DDE, 0x5803, b, sizeof(b), 500);
-    if (n >= 2) { u.boostBar = (((unsigned)b[0] << 8) | b[1]) * 0.001; any = true; }
-    n = udsReadDid(s, HSFZ_ECU_DDE, 0x5805, b, sizeof(b), 500);
-    if (n >= 2) { u.railBar = (((unsigned)b[0] << 8) | b[1]) * 0.1; any = true; }
-    n = udsReadDid(s, HSFZ_ECU_DDE, 0x580D, b, sizeof(b), 500);
-    if (n >= 2) { u.battV = (((unsigned)b[0] << 8) | b[1]) * 0.001; any = true; }
-
-    /* EGS 0x18: ZF 8HP Gearbox oil temp */
-    n = udsReadDid(s, HSFZ_ECU_EGS, 0x5903, b, sizeof(b), 600);
-    if (n < 1) n = udsReadDid(s, HSFZ_ECU_EGS, 0x5904, b, sizeof(b), 600);
-    if (n >= 1) { u.egsOilC = (double)b[0] - 40.0; any = true; }
-
-    /* DDE 0x12: Injector smooth-running corrections (4-cyl N47 or 6-cyl N57, signed 16-bit * 0.01 mg/hub) */
-    int foundCyls = 0;
-    for (int ci = 0; ci < 6; ++ci) {
-        unsigned short did = (unsigned short)(0x5811 + ci);
-        n = udsReadDid(s, HSFZ_ECU_DDE, did, b, sizeof(b), 500);
-        if (n >= 2) {
-            int16_t sv = (int16_t)(((unsigned)b[0] << 8) | b[1]);
-            u.injCorr[ci] = (double)sv * 0.01;
-            foundCyls = ci + 1;
-            any = true;
-        }
-    }
-    /* DDE7 N47/N57 fallback via F303 temporary list: 0x5956 (Epm_numCyl) & 0x5591..0x5596 (injectors).
-     * Ref: myNBT-iD4-Apps PR #73 (GPL-3.0). */
-    if (foundCyls == 0) {
-        int maxCyl = (u.cylCount == 6) ? 6 : 4;
-        n = udsReadDidList(s, HSFZ_ECU_DDE, 0x5956, 1, b, sizeof(b), 500);
-        if (n >= 1 && (b[0] == 4 || b[0] == 6)) {
-            maxCyl = (int)b[0];
-            u.cylCount = maxCyl;
-        }
-        for (int ci = 0; ci < maxCyl; ++ci) {
-            unsigned short did = (unsigned short)(0x5591 + ci);
-            n = udsReadDidList(s, HSFZ_ECU_DDE, did, 2, b, sizeof(b), 500);
-            if (n >= 2) {
-                int16_t sv = (int16_t)(((unsigned)b[0] << 8) | b[1]);
-                double v = (double)sv * 0.01;
-                if (v >= -10.0 && v <= 10.0) {
-                    u.injCorr[ci] = v;
-                    foundCyls = ci + 1;
-                    any = true;
-                }
-            }
-        }
-    }
-    if (foundCyls >= 6) u.cylCount = 6;
-    else if (foundCyls >= 4) u.cylCount = 4;
-    else if (u.cylCount == 0) u.cylCount = 4;
-
-    /* Battery IBS (SoC / Current / Temp from DDE/FEM):
-     * DDE7 N47/N57 reports Battery SoC % at byte 17 of DID 0x4023 (ref: myNBT-iD4-Apps PR #73). */
-    n = udsReadDid(s, HSFZ_ECU_DDE, 0x4023, b, sizeof(b), 600);
-    if (n >= 18 && b[17] <= 100) {
-        u.battSocPct = (double)b[17];
-        any = true;
-    } else {
-        n = udsReadDid(s, HSFZ_ECU_DDE, 0x5840, b, sizeof(b), 500);
-        if (n >= 1 && b[0] <= 100) { u.battSocPct = (double)b[0]; any = true; }
-    }
-    n = udsReadDid(s, HSFZ_ECU_DDE, 0x5841, b, sizeof(b), 500);
-    if (n >= 2) {
-        int16_t sv = (int16_t)(((unsigned)b[0] << 8) | b[1]);
-        u.battCurrentA = (double)sv * 0.1;
-        any = true;
-    }
-    n = udsReadDid(s, HSFZ_ECU_DDE, 0x5842, b, sizeof(b), 500);
-    if (n >= 1) { u.battTempC = (double)b[0] - 40.0; any = true; }
-
-    if (s >= 0) close(s);
-    u.connected = any;
+    if (s>=0) close(s);
+    u.readings.exportValues(u,nowMs());
+    u.connected=u.valid!=0 || u.injMask!=0;
 }
 
 static const char* const kFaultsFile = "/fs/ram3/nbt-ds-faults.txt";
@@ -573,7 +521,7 @@ static unsigned int parseSgbdF150(const unsigned char* b, int n) {
     return ((unsigned int)b[0] << 16) | ((unsigned int)b[1] << 8) | (unsigned int)b[2];
 }
 
-static void scanDtcs(UdsData& u) {
+static int scanDtcs(UdsData& u,const bool* targeted=NULL,int* missed=NULL) {
     char err[64];
     bool useMost = g_mostUds.ready();
     int s = -1;
@@ -704,9 +652,17 @@ static void scanDtcs(UdsData& u) {
     writeFaultsFile(1, kN, kN, recs, kN); /* state=1: done */
     u.dtcScanned = true;
     if (s >= 0) close(s);
+    int total=0;
+    for (int i=0;i<kN;++i) {
+        if (recs[i].responded) total+=recs[i].count;
+        else if (targeted && missed && targeted[recs[i].addr]) ++*missed;
+    }
+    return total;
 }
 
+static long long g_activeClearId=0;
 static void writeClearStatus(const char* status, const char* msg) {
+    ds_clear::reply(g_activeClearId,status,msg);
     FILE* f = fopen(kClearFile, "w");
     if (!f) return;
     fprintf(f, "%s %s\n", status, msg);
@@ -771,8 +727,8 @@ static void dpfRegenCmd(UdsData& u) {
 
 static void clearDtcsCmd(UdsData& u, const CdsData& cds, const char* arg) {
     /* Hard safety interlock: NEVER clear fault memory while moving! */
-    if (cds.speedKmh > 0.5) {
-        writeClearStatus("ERR", "Vehicle is moving! Stop car, shift to Park (P), ignition ON / engine OFF.");
+    if (!cds.haveSpeed || !(cds.speedKmh>=0 && cds.speedKmh<=0.5)) {
+        writeClearStatus("ERR", "Stopped speed not confirmed. Park with engine off.");
         return;
     }
     char err[64];
@@ -786,6 +742,8 @@ static void clearDtcsCmd(UdsData& u, const CdsData& cds, const char* arg) {
         }
     }
     int okCount = 0, tryCount = 0;
+    bool targeted[256]={false};
+    bool interrupted=false;
     char failDetail[96] = "";
     size_t fpos = 0;
     if (arg && strncmp(arg, "all", 3) == 0) {
@@ -811,6 +769,12 @@ static void clearDtcsCmd(UdsData& u, const CdsData& cds, const char* arg) {
             fclose(ff);
         }
         for (int i = 0; i < nAddrs; ++i) {
+            CdsData latest={};
+            if (g_stop || !readCds(latest) || !latest.haveSpeed || !(latest.speedKmh>=0 && latest.speedKmh<=0.5)) {
+                interrupted=true;
+                break;
+            }
+            targeted[addrs[i]]=true;
             ++tryCount;
             int rc = -1;
             if (addrs[i] == HSFZ_ECU_HU) {
@@ -844,13 +808,33 @@ static void clearDtcsCmd(UdsData& u, const CdsData& cds, const char* arg) {
     }
     if (s >= 0) close(s);
     char msg[160];
-    snprintf(msg, sizeof(msg), "Cleared %d/%d ECU(s)%s%s", okCount, tryCount,
-             failDetail[0] ? " |" : "", failDetail);
-    writeClearStatus(okCount > 0 ? "OK" : "ERR", msg);
-    if (okCount > 0) {
+    if (okCount > 0 && !g_stop && !interrupted) {
+        int missed=0;
+        snprintf(msg,sizeof(msg),"%d/%d ECUs accepted. Rescanning...",okCount,tryCount);
+        ds_clear::reply(g_activeClearId,"BUSY",msg);
         usleep(400000);
-        scanDtcs(u);
+        int left=scanDtcs(u,targeted,&missed);
+        snprintf(msg,sizeof(msg),"%d/%d accepted | %d DTCs found | %d unverified%s",okCount,tryCount,left,missed,failDetail);
+        writeClearStatus(okCount==tryCount && !missed && !left?"OK":"PARTIAL",msg);
+    } else {
+        snprintf(msg,sizeof(msg),"%d/%d accepted | %s%s",okCount,tryCount,
+                 interrupted?"Stopped: check speed":tryCount?"No confirmation":"Scan for faults first",failDetail);
+        writeClearStatus("ERR",msg);
     }
+}
+
+static void handleClearRequest(UdsData& uds) {
+    ds_clear::Request r={};
+    if (!ds_clear::take(r)) return;
+    g_activeClearId=r.id;
+    CdsData latest={};
+    if (!ds_clear::matches(r,nowMs())) writeClearStatus("ERR","Request expired or scan changed. Scan again.");
+    else if (!readCds(latest) || !latest.haveSpeed) writeClearStatus("ERR","No vehicle speed. Request cancelled.");
+    else {
+        ds_clear::reply(r.id,"BUSY","Clearing scanned ECUs...");
+        clearDtcsCmd(uds,latest,"all");
+    }
+    g_activeClearId=0;
 }
 
 struct PerfState {
@@ -938,16 +922,20 @@ static void updatePerf(PerfState& p, double speedKmh, double dtSec, long long no
 }
 
 static void writeState(const FuelRing& r1, const FuelRing& r10, const CdsData& cds,
-                       const UdsData& uds, const PerfState& perf, double liveL100) {
+                       const UdsData& uds, const PerfState& perf, double liveL100,bool dpfView) {
     FILE* f = fopen(kStateTmp, "w");
     if (!f) return;
 
     double avg1 = ringAvg(r1);
     double avg10 = ringAvg(r10);
-    fprintf(f, "hub_summary=Live %.1f L/100 | Cool %.0fC | Oil %.0fC | DPF %s\n",
-            liveL100 >= 0.0 ? liveL100 : cds.avg1,
-            cds.coolantC, cds.oilC,
-            uds.connected ? (uds.regenActive ? "REGEN!" : "OK") : "--");
+    const power::Profile* engine=uds.readings.engine;
+    const power::Profile* box=uds.readings.gearbox;
+    const char* engName=engine?engine->name:"-";
+    const char* boxName=box?box->name:"-";
+    const double coolant=(cds.valid&ds_valid::COOLANT)?cds.coolantC:uds.engineCoolant;
+    const double oil=(cds.valid&ds_valid::OIL)?cds.oilC:uds.engineOil;
+    fprintf(f,"hub_summary=Live %.1f L/100 | Engine %s | EGS %s\n",
+            liveL100>=0.0?liveL100:cds.avg1,engName,boxName);
     fprintf(f, "fuel_hdr_1=Avg: %.1f L | Live: %.1f L | Tank: %.0f L\n",
             avg1 >= 0.0 ? avg1 : cds.avg1,
             liveL100 >= 0.0 ? liveL100 : 0.0,
@@ -963,37 +951,42 @@ static void writeState(const FuelRing& r1, const FuelRing& r10, const CdsData& c
     for (int i = 0; i < kMaxBars; ++i) fprintf(f, "%s%.2f", i ? "," : "", r10.bars[i]);
     fprintf(f, "\n");
 
-    fprintf(f, "eng_raw=%.1f,%.1f,%.1f,%.1f,%d,%d,%.1f,%.1f,%.0f,%.0f,%.2f,%.0f,%.1f\n",
-            cds.coolantC, cds.oilC, cds.extC, uds.egsOilC,
+    const unsigned valid=uds.valid|cds.valid;
+    fprintf(f, "eng_raw=%.1f,%.1f,%.1f,%.1f,%d,%d,%.1f,%.1f,%.0f,%.0f,%.2f,%.0f,%.1f,%u,-1,%.1f,%.0f,%.1f\n",
+            coolant, oil, cds.extC, uds.egsOilC,
             uds.connected ? 1 : 0, uds.regenActive,
             uds.sootG, uds.ashG, uds.dpfTempC, uds.lastRegenKm,
-            uds.boostBar, uds.railBar, uds.battV);
+            uds.boostBar, uds.railBar, uds.battV,valid,uds.diffHpa,uds.battSocPct,uds.sootLoadG);
+    fprintf(f, "engine_profile=%06X\n",uds.sgbd);
+    fprintf(f,"gearbox_profile=%06X\nsecond_profile=%06X\n",uds.gearId,uds.secondId);
+    fprintf(f,"profile_raw=%u,%.0f,%s,%s,%u\n",engine?engine->family:0u,uds.rpm,
+            engName,boxName,box?box->box:0u);
     fprintf(f, "egs_raw=%s,%s,%.1f\n",
-            uds.egsGear[0] ? uds.egsGear : "-",
-            uds.egsLockup[0] ? uds.egsLockup : "-",
+            (valid&ds_valid::GEAR) && uds.egsGear[0] ? uds.egsGear : "-",
+            uds.readings.fresh(power::LOCK,nowMs()) && uds.egsLockup[0] ? uds.egsLockup : "-",
             uds.iatC);
     fprintf(f, "perf_raw=%.1f,%d,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f\n",
             cds.speedKmh, perf.state, perf.curSec,
             perf.last0_60, perf.last0_100, perf.last80_120,
             perf.best0_60, perf.best0_100, perf.best80_120);
     fprintf(f, "sport_raw=%.2f,%.1f,%.1f,%.1f,%.2f,%.2f,%.1f\n",
-            uds.boostBar, cds.oilC, cds.coolantC, cds.speedKmh,
+            uds.boostBar, oil, coolant, cds.speedKmh,
             perf.gLong, perf.maxG, liveL100 >= 0.0 ? liveL100 : cds.avg1);
-    fprintf(f, "inj_raw=%d,%d,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f\n",
-            uds.cylCount ? uds.cylCount : 4, uds.connected ? 1 : 0,
-            uds.injCorr[0], uds.injCorr[1], uds.injCorr[2],
-            uds.injCorr[3], uds.injCorr[4], uds.injCorr[5]);
-    fprintf(f, "batt_raw=%d,%.2f,%.1f,%.0f,%.0f\n",
-            uds.connected ? 1 : 0, uds.battV, uds.battCurrentA, uds.battSocPct, uds.battTempC);
+    fprintf(f,"inj_raw=%d,%u,%u",uds.cylCount,uds.injMask,engine?engine->kind:0u);
+    for (int i=0;i<12;++i) fprintf(f,",%.3f",uds.injCorr[i]);
+    fputc('\n',f);
+    int capacity,health,previous;
+    uds.readings.history(nowMs(),capacity,health,previous);
+    fprintf(f, "batt_raw=%d,%.2f,%.1f,%.0f,%.0f,%u,%d,%d,%d\n",
+            (valid&(ds_valid::VOLTAGE|ds_valid::SOC|ds_valid::CURRENT|ds_valid::BATT_TEMP))?1:0,
+            uds.battV, uds.battCurrentA, uds.battSocPct, uds.battTempC,valid,capacity,health,previous);
     fprintf(f, "dtc_raw=%d,%d", uds.dtcScanned ? 1 : 0, uds.dtcCount);
     for (int i = 0; i < uds.dtcCount && i < 6; ++i) {
         fprintf(f, ",%s:%06X:%02X", uds.dtcEcu[i], uds.dtcCode[i] & 0xFFFFFFu, (unsigned)uds.dtcStatus[i]);
     }
-    fprintf(f, "\npoll_ms=%d\n", g_fastPollMs);
-    if (uds.probeSummary[0]) {
-        fprintf(f, "probe=%s\n", uds.probeSummary);
-    }
-
+    fprintf(f, "\npoll_ms=%d\n", dpfView ? (int)ds_dpf::PRESSURE_MS : g_fastPollMs);
+    if (dpfView) fprintf(f,"dpf_sample_ms=%lld,%lld\n",
+                         uds.readings.seen[power::DIFF],uds.readings.seen[power::TEMP]);
     fclose(f);
     chmod(kStateTmp, 0644);
     rename(kStateTmp, kStateFile);
@@ -1022,20 +1015,25 @@ int main() {
 
     long long lastTick = nowMs();
     long long nextUds = lastTick + 3000LL;
-    long long nextUdsSlow = lastTick + 3000LL;
+    ds_dpf::Clock dpfClock={};
+    bool dpfView=false;
     bool havePrevCons = false;
     unsigned prevCons = 0;
     double liveL100 = -1.0;
 
     while (!g_stop) {
         int sleepUs = (g_fastPollMs <= 250) ? 200000 : ((g_fastPollMs <= 500) ? 250000 : 500000);
-        usleep(sleepUs);
+        if (dpfView) {
+            long long waitMs=dpfClock.due-nowMs();
+            if (waitMs>0) usleep((unsigned)(waitMs>ds_dpf::STEP_MS ? ds_dpf::STEP_MS : waitMs)*1000u);
+        } else usleep(sleepUs);
         long long now = nowMs();
         double dtSec = (double)(now - lastTick) / 1000.0;
         if (dtSec < 0.05 || dtSec > 10.0) dtSec = 0.5;
         lastTick = now;
 
         /* Check commands from iDrive plugin */
+        handleClearRequest(uds);
         if (access(kCmdFile, F_OK) == 0) {
             char cmd[32] = "";
             FILE* cf = fopen(kCmdFile, "r");
@@ -1056,15 +1054,18 @@ int main() {
             else if (strncmp(cmd, "clear_dtc", 9) == 0) {
                 const char* arg = cmd + 9;
                 while (*arg == ' ') ++arg;
-                clearDtcsCmd(uds, cds, arg);
+                CdsData latest={};
+                readCds(latest);
+                clearDtcsCmd(uds, latest, arg);
             }
             else if (strncmp(cmd, "dpf_regen", 9) == 0) {
                 dpfRegenCmd(uds);
             }
             else if (strncmp(cmd, "poll", 4) == 0) {
-                if (!uds.probeDone) runDidProbe(uds);
+                // Retry a missing controller on manual refresh without scanning DIDs.
+                uds.retryGear=uds.retryEngine=uds.retrySecond=0;
+                uds.phase=0;
                 nextUds = now;
-                nextUdsSlow = now;
             }
             else if (strncmp(cmd, "rate", 4) == 0) {
                 int req = atoi(cmd + 4);
@@ -1097,14 +1098,29 @@ int main() {
             if (p1 || p10) saveHistory(r1, r10);
         }
 
-        if (now >= nextUds) {
-            bool doSlow = (now >= nextUdsSlow) || !uds.connected;
-            pollUds(uds, doSlow);
-            nextUds = now + (uds.connected ? (long long)g_fastPollMs : 10000LL);
-            if (doSlow) nextUdsSlow = now + 10000LL;
+        const long long current=nowMs();
+        const bool showDpf=uds.readings.field(power::DIFF) && dpfPageLive(current);
+        if (showDpf!=dpfView) {
+            dpfView=showDpf;
+            if (dpfView) dpfClock.start(current);
+            else nextUds=current;
+        }
+        if (dpfView) {
+            if (current>=dpfClock.due) {
+                pollUds(uds,&dpfClock);
+                dpfClock.advance(nowMs());
+            }
+            const long long t=nowMs();
+            uds.readings.exportValues(uds,t);
+            if (t-uds.readings.seen[power::DIFF]>2000) uds.valid&=~ds_valid::DIFF;
+            if (t-uds.readings.seen[power::TEMP]>6000) uds.valid&=~ds_valid::DPF_TEMP;
+            uds.connected=uds.valid!=0;
+        } else if (current >= nextUds) {
+            pollUds(uds,NULL);
+            nextUds = now + (uds.connected ? (long long)g_fastPollMs : 2500LL);
         }
 
-        writeState(r1, r10, cds, uds, perf, liveL100);
+        writeState(r1, r10, cds, uds, perf, liveL100,dpfView);
     }
 
     saveHistory(r1, r10);
