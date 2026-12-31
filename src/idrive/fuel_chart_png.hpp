@@ -1697,6 +1697,8 @@ struct FullscreenMeta {
     double extC;
     int cylCount;
     double inj[8];
+    double fuelBars[15];
+    int interval10;
     int hasEgs;
     int mbar[5];
     int ms[5];
@@ -1911,6 +1913,111 @@ static unsigned renderFullscreenCockpitPng(const FullscreenMeta& m, uint8_t* out
         drawMetricTile3d(rgb, W, H, 680, 160, 258, 92, et ? "MOOTORIOLI" : "ENGINE OIL", buf, 255, 168, 66);
         snprintf(buf, sizeof(buf), "%.1f L/100", m.liveL100);
         drawMetricTile3d(rgb, W, H, 680, 264, 258, 92, et ? "HETKEKULU" : "INSTANT FUEL", buf, 195, 212, 235);
+    } else if (m.fsPage == 2) {
+        /* NATIVE 944x342 3D METALLIC BEVELLED FUEL HISTORY VIEW */
+        fillRect(rgb, W, H, 8, 37, 944, 342, 4, 5, 8);
+        double sum = 0.0, mn = 99.0, mx = 0.0;
+        int cnt = 0;
+        for (int i = 0; i < 15; ++i) {
+            double v = m.fuelBars[i];
+            if (v > 0.05) {
+                sum += v; ++cnt;
+                if (v < mn) mn = v;
+                if (v > mx) mx = v;
+            }
+        }
+        double avg = cnt ? (sum / cnt) : 0.0;
+        if (!cnt) mn = 0.0;
+        double scaleMax = mx > 14.0 ? (mx + 2.0) : 15.0;
+        if (scaleMax > 25.0) scaleMax = 25.0;
+
+        /* Top 4 crisp metallic stat tiles */
+        snprintf(buf, sizeof(buf), "%s", m.interval10 ? "10 KM" : "1 KM");
+        drawMetricTile3d(rgb, W, H, 20, 48, 215, 72, et ? "INTERVALL" : "INTERVAL", buf, 72, 198, 255);
+        snprintf(buf, sizeof(buf), cnt ? "%.1f L" : "-- L", avg);
+        drawMetricTile3d(rgb, W, H, 248, 48, 215, 72, et ? "KESKMINE (AVG)" : "AVERAGE", buf, 110, 232, 162);
+        snprintf(buf, sizeof(buf), cnt ? "%.1f L" : "-- L", mn);
+        drawMetricTile3d(rgb, W, H, 476, 48, 215, 72, et ? "MIINIMUM (MIN)" : "MINIMUM", buf, 82, 214, 255);
+        snprintf(buf, sizeof(buf), cnt ? "%.1f L" : "-- L", mx);
+        drawMetricTile3d(rgb, W, H, 704, 48, 236, 72, et ? "MAKSIMUM (MAX)" : "MAXIMUM", buf, 255, 148, 58);
+
+        /* Chart stage frame */
+        const int cx0 = 20, cy0 = 132, cw = 920, ch = 236;
+        drawBox(rgb, W, H, cx0, cy0, cw, ch, 9, 13, 20, 46, 60, 82);
+        const int plotX = cx0 + 48, plotY = cy0 + 26, plotW = cw - 66, plotH = ch - 56;
+        const int baseY = plotY + plotH;
+
+        /* Subtle horizontal gridlines (0, 5, 10, 15...) */
+        for (int g = 0; g <= 3; ++g) {
+            double gv = (scaleMax * g) / 3.0;
+            int gy = baseY - (int)((gv / scaleMax) * plotH + 0.5);
+            for (int x = plotX; x < plotX + plotW; x += 2) putPx(rgb, W, H, x, gy, 30, 40, 56);
+            snprintf(buf, sizeof(buf), "%.0f", gv);
+            ds_font::drawSmoothText(rgb, W, H, cx0 + 12, gy - 7, buf, 13, 135, 152, 178);
+        }
+
+        /* 15 glossy 3D metallic bevelled bars */
+        const int bw = 42, gap = 14;
+        const int startX = plotX + (plotW - (15 * bw + 14 * gap)) / 2;
+        for (int i = 0; i < 15; ++i) {
+            int bx = startX + i * (bw + gap);
+            /* Recessed dark metallic track behind bar */
+            drawBox(rgb, W, H, bx, plotY, bw, plotH, 14, 18, 27, 28, 36, 50);
+            double v = m.fuelBars[i];
+            if (v > 0.05) {
+                double vc = v > scaleMax ? scaleMax : v;
+                int bh = (int)((vc / scaleMax) * (plotH - 6) + 0.5);
+                if (bh < 6) bh = 6;
+                int by = baseY - bh;
+                /* Base metallic hue: green (<7), amber (7..9.5), red (>9.5) */
+                int r0 = v > 9.5 ? 215 : v > 7.0 ? 228 : 34;
+                int g0 = v > 9.5 ? 46  : v > 7.0 ? 156 : 196;
+                int b0 = v > 9.5 ? 52  : v > 7.0 ? 28  : 118;
+                /* 3D cylindrical horizontal lighting + vertical sheen */
+                for (int dy = 0; dy < bh; ++dy) {
+                    float vf = 1.0f - 0.32f * ((float)dy / (float)bh);
+                    int py = by + dy;
+                    for (int dx = 0; dx < bw; ++dx) {
+                        float u = (float)dx / (float)(bw - 1);
+                        /* Specular highlight near left-center (u ~ 0.25), deep metallic shadow on right */
+                        float hl = 1.0f - 2.2f * (u - 0.26f) * (u - 0.26f);
+                        if (hl < 0.45f) hl = 0.45f;
+                        float spec = (u > 0.16f && u < 0.34f) ? 38.0f * (1.0f - (float)dy / (float)(bh + 20)) : 0.0f;
+                        int rr = (int)(r0 * vf * hl + spec);
+                        int gg = (int)(g0 * vf * hl + spec);
+                        int bb = (int)(b0 * vf * hl + spec);
+                        if (rr > 255) rr = 255; if (gg > 255) gg = 255; if (bb > 255) bb = 255;
+                        putPx(rgb, W, H, bx + dx, py, (uint8_t)rr, (uint8_t)gg, (uint8_t)bb);
+                    }
+                }
+                /* Bright metallic top bevel cap */
+                fillRect(rgb, W, H, bx, by, bw, 3,
+                         (uint8_t)(r0 + (255 - r0) * 6 / 10),
+                         (uint8_t)(g0 + (255 - g0) * 6 / 10),
+                         (uint8_t)(b0 + (255 - b0) * 6 / 10));
+                /* Crisp numeric label above bar */
+                snprintf(buf, sizeof(buf), "%.1f", v);
+                int ly = by - 18;
+                if (ly < cy0 + 4) ly = by + 6;
+                ds_font::drawSmoothCentered(rgb, W, H, bx + bw / 2, ly, buf, 13, 240, 246, 255);
+            }
+        }
+        /* Glowing dashed AVG reference line */
+        if (cnt > 0 && avg > 0.1 && avg < scaleMax) {
+            int ay = baseY - (int)((avg / scaleMax) * plotH + 0.5);
+            for (int x = plotX; x < plotX + plotW; ++x) {
+                if ((x / 8) % 2 == 0) {
+                    putPx(rgb, W, H, x, ay, 82, 204, 255);
+                    putPx(rgb, W, H, x, ay + 1, 42, 120, 175);
+                }
+            }
+        }
+        /* Bottom X-axis labels */
+        snprintf(buf, sizeof(buf), m.interval10 ? "-150 km" : "-15 km");
+        ds_font::drawSmoothText(rgb, W, H, startX, baseY + 8, buf, 13, 145, 165, 190);
+        snprintf(buf, sizeof(buf), m.interval10 ? "-80 km" : "-8 km");
+        ds_font::drawSmoothCentered(rgb, W, H, startX + (15 * bw + 14 * gap) / 2, baseY + 8, buf, 13, 145, 165, 190);
+        ds_font::drawSmoothText(rgb, W, H, startX + 14 * (bw + gap), baseY + 8, et ? "NUUD" : "NOW", 13, 82, 204, 255);
     } else if (m.fsPage == 3) {
         /* 3D STUDIO ENGINE VIEW */
         fillRect(rgb, W, H, 8, 37, 944, 342, 4, 5, 8);

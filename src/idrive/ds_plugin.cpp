@@ -945,6 +945,8 @@ static bool sendFullscreenImage(bool force) {
     fm.extC = g_cds.ext;
     fm.cylCount = g_curId.cylCount;
     for (int i = 0; i < 8; ++i) fm.inj[i] = g_curId.corr[i];
+    for (int i = 0; i < 15; ++i) fm.fuelBars[i] = g_curBars[i];
+    fm.interval10 = g_interval10 ? 1 : 0;
     fm.hasEgs = (g_svcSnapLoaded && g_svcSnap.hasEgs) ? 1 : 0;
     for (int i = 0; i < 5; ++i) { fm.mbar[i] = g_svcSnap.mbar[i]; fm.ms[i] = g_svcSnap.ms[i]; }
     fm.valid = g_curEd.valid | g_curBd.valid;
