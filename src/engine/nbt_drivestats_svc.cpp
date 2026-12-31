@@ -625,6 +625,29 @@ static void svcReadStatus(int sock, ds_service::Snapshot& st) {
     } else if (r3 < 0) {
         st.emfMode = -1;
     }
+
+    // 3. EHC (0x29, F11/F07/F15 Rear Air Suspension): heights RL/RR (mm) + controller mode
+    unsigned char qEhc[3] = {0x22, 0xDB, 0x6D};
+    int r4 = svcTxRx(sock, ds_service::kEcuEhc, qEhc, 3, resp, sizeof(resp), 450);
+    if (r4 >= 6 && resp[0] == 0x62 && resp[1] == 0xDB && resp[2] == 0x6D) {
+        st.hasEhc = true;
+        if (r4 >= 9) {
+            st.ehcRlMm = (int)(short)(((unsigned)resp[3] << 8) | resp[4]);
+            st.ehcRrMm = (int)(short)(((unsigned)resp[7] << 8) | resp[8]);
+        } else {
+            st.ehcRlMm = (int)(signed char)resp[3];
+            st.ehcRrMm = (int)(signed char)resp[5];
+        }
+        unsigned char qEhcMode[3] = {0x22, 0xDB, 0x6B};
+        int r5 = svcTxRx(sock, ds_service::kEcuEhc, qEhcMode, 3, resp, sizeof(resp), 400);
+        if (r5 >= 4 && resp[0] == 0x62 && resp[1] == 0xDB && resp[2] == 0x6B) st.ehcMode = resp[3];
+    }
+
+    // 4. DPF Regeneration Blocker Status (DDE 0x12, DID 0x44C2 via temporary list on DDE7)
+    unsigned char dpfBuf[16];
+    if (udsReadDidList(sock, ds_service::kEcuDde, 0x44C2, 1, dpfBuf, sizeof(dpfBuf), 400) >= 1) {
+        st.dpfLock = dpfBuf[0];
+    }
 }
 
 static bool svcExecAction(int sock, const char* act, ds_service::Snapshot& st) {
@@ -781,6 +804,105 @@ static bool svcExecAction(int sock, const char* act, ds_service::Snapshot& st) {
         return false;
     }
 
+    // Diesel Fuel System Bleed (EKP Fuel Pump Actuation, DDE 0x12, d72n47a0.prg: 0x60FF EKPFPC 80% / 0x60D8 KPC)
+    if (strcmp(act, "fuel_bleed_on") == 0) {
+        (void)svcTxRx(sock, ds_service::kEcuDde, ext, 2, resp, sizeof(resp), 600);
+        unsigned char fpcOn[6] = {0x2F, 0x60, 0xFF, 0x03, 0x1F, 0x40}; // 80.00% duty
+        int r1 = svcTxRx(sock, ds_service::kEcuDde, fpcOn, 6, resp, sizeof(resp), 1500);
+        if (r1 >= 3 && resp[0] == 0x6F) {
+            snprintf(st.lastMsg, sizeof(st.lastMsg), "Fuel Pump (EKP) Bleed STARTED (80%%)! Tap Stop when done.");
+            return true;
+        }
+        unsigned char kpcOn[6] = {0x2F, 0x60, 0xD8, 0x03, 0x2E, 0xE0}; // 120.00 L/h CAN EKP
+        int r2 = svcTxRx(sock, ds_service::kEcuDde, kpcOn, 6, resp, sizeof(resp), 1500);
+        if (r2 >= 3 && resp[0] == 0x6F) {
+            snprintf(st.lastMsg, sizeof(st.lastMsg), "Fuel Pump (KPC) Bleed STARTED! Tap Stop when done.");
+            return true;
+        }
+        if (r1 >= 3 && resp[0] == 0x7F) { snprintf(st.lastMsg, sizeof(st.lastMsg), "Fuel Bleed: %s", ds_service::nrcText(resp[2])); return false; }
+        snprintf(st.lastMsg, sizeof(st.lastMsg), "Fuel Bleed: DDE (0x12) rejected or did not respond");
+        return false;
+    }
+
+    if (strcmp(act, "fuel_bleed_off") == 0) {
+        (void)svcTxRx(sock, ds_service::kEcuDde, ext, 2, resp, sizeof(resp), 600);
+        unsigned char fpcOff[4] = {0x2F, 0x60, 0xFF, 0x00};
+        unsigned char kpcOff[4] = {0x2F, 0x60, 0xD8, 0x00};
+        int r1 = svcTxRx(sock, ds_service::kEcuDde, fpcOff, 4, resp, sizeof(resp), 1200);
+        int r2 = svcTxRx(sock, ds_service::kEcuDde, kpcOff, 4, resp, sizeof(resp), 1200);
+        if ((r1 >= 3 && resp[0] == 0x6F) || (r2 >= 3 && resp[0] == 0x6F)) {
+            snprintf(st.lastMsg, sizeof(st.lastMsg), "Fuel Pump (EKP) Bleed STOPPED (normal ECU control).");
+            return true;
+        }
+        snprintf(st.lastMsg, sizeof(st.lastMsg), "Fuel Bleed Stop sent to DDE (0x12).");
+        return true;
+    }
+
+    // EHC (0x29, F11/F07/F15 Air Suspension) Low-Tolerance / Service Level Mode (ehc_01.prg: 0xAB79)
+    if (strcmp(act, "ehc_lowtol_on") == 0 || strcmp(act, "ehc_lowtol_off") == 0) {
+        const unsigned char on = (act[11] == 'n') ? 0x01 : 0x00;
+        (void)svcTxRx(sock, ds_service::kEcuEhc, ext, 2, resp, sizeof(resp), 600);
+        unsigned char cmd[5] = {0x31, 0x01, 0xAB, 0x79, on};
+        int r = svcTxRx(sock, ds_service::kEcuEhc, cmd, 5, resp, sizeof(resp), 1500);
+        svcReadStatus(sock, st);
+        if (r >= 3 && resp[0] == 0x71) {
+            snprintf(st.lastMsg, sizeof(st.lastMsg), "EHC Air Suspension Low-Tol Mode %s (RL:%dmm RR:%dmm)!",
+                     on ? "ON" : "OFF", st.ehcRlMm, st.ehcRrMm);
+            return true;
+        }
+        if (r >= 3 && resp[0] == 0x7F) { snprintf(st.lastMsg, sizeof(st.lastMsg), "EHC Mode: %s", ds_service::nrcText(resp[2])); return false; }
+        snprintf(st.lastMsg, sizeof(st.lastMsg), "EHC (0x29) did not respond (rear air suspension only)");
+        return false;
+    }
+
+    // Sunroof / Panorama Roof Init (FZD 0x56, fzd_20.prg: 31 01 A1 7C <0xB0 SHD+ESH | 0xA1 SHD> 02)
+    if (strcmp(act, "shd_init") == 0) {
+        (void)svcTxRx(sock, ds_service::kEcuFzd, ext, 2, resp, sizeof(resp), 600);
+        unsigned char cmdBoth[6] = {0x31, 0x01, 0xA1, 0x7C, 0xB0, 0x02};
+        int r1 = svcTxRx(sock, ds_service::kEcuFzd, cmdBoth, 6, resp, sizeof(resp), 2000);
+        if (r1 >= 3 && resp[0] == 0x71) {
+            snprintf(st.lastMsg, sizeof(st.lastMsg), "Sunroof + Shade Init started (FZD 0x56)!");
+            return true;
+        }
+        unsigned char cmdShd[6] = {0x31, 0x01, 0xA1, 0x7C, 0xA1, 0x02};
+        int r2 = svcTxRx(sock, ds_service::kEcuFzd, cmdShd, 6, resp, sizeof(resp), 2000);
+        if (r2 >= 3 && resp[0] == 0x71) {
+            snprintf(st.lastMsg, sizeof(st.lastMsg), "Sunroof Init started (FZD 0x56)!");
+            return true;
+        }
+        if (r2 >= 3 && resp[0] == 0x7F) { snprintf(st.lastMsg, sizeof(st.lastMsg), "Sunroof Init: %s", ds_service::nrcText(resp[2])); return false; }
+        snprintf(st.lastMsg, sizeof(st.lastMsg), "FZD (0x56) did not respond (no sunroof?)");
+        return false;
+    }
+
+    // Climate Flaps Auto-Addressing (IHKA 0x78, ihka01.prg: 2F D9 81 03)
+    if (strcmp(act, "ihka_flaps") == 0) {
+        (void)svcTxRx(sock, ds_service::kEcuIhka, ext, 2, resp, sizeof(resp), 600);
+        unsigned char cmd[4] = {0x2F, 0xD9, 0x81, 0x03};
+        int r = svcTxRx(sock, ds_service::kEcuIhka, cmd, 4, resp, sizeof(resp), 2500);
+        if (r >= 3 && resp[0] == 0x6F) {
+            snprintf(st.lastMsg, sizeof(st.lastMsg), "IHKA Climate Flaps Auto-Addressing started (0x78)!");
+            return true;
+        }
+        if (r >= 3 && resp[0] == 0x7F) { snprintf(st.lastMsg, sizeof(st.lastMsg), "IHKA Flaps: %s", ds_service::nrcText(resp[2])); return false; }
+        snprintf(st.lastMsg, sizeof(st.lastMsg), "IHKA (0x78) did not respond");
+        return false;
+    }
+
+    // Steering Angle Sensor Calibration (ICM 0x1C, icm_25.prg: 31 01 A0 8D 00 00 = 0.00 deg)
+    if (strcmp(act, "lws_cal") == 0) {
+        (void)svcTxRx(sock, ds_service::kEcuIcm, ext, 2, resp, sizeof(resp), 600);
+        unsigned char cmd[6] = {0x31, 0x01, 0xA0, 0x8D, 0x00, 0x00};
+        int r = svcTxRx(sock, ds_service::kEcuIcm, cmd, 6, resp, sizeof(resp), 2000);
+        if (r >= 3 && resp[0] == 0x71) {
+            snprintf(st.lastMsg, sizeof(st.lastMsg), "Steering Angle Sensor calibrated to 0.0 deg (ICM 0x1C)!");
+            return true;
+        }
+        if (r >= 3 && resp[0] == 0x7F) { snprintf(st.lastMsg, sizeof(st.lastMsg), "LWS Cal: %s", ds_service::nrcText(resp[2])); return false; }
+        snprintf(st.lastMsg, sizeof(st.lastMsg), "ICM (0x1C) did not respond");
+        return false;
+    }
+
     snprintf(st.lastMsg, sizeof(st.lastMsg), "Unknown service action: %s", act);
     return false;
 }
@@ -794,6 +916,10 @@ static void handleServiceRequest(UdsData& u, const char* directAction = NULL) {
     } else if (!ds_service::takeReq(id, act, sizeof(act))) {
         return;
     }
+    int cap = 0, soh = 0, prevSoc = 0;
+    u.readings.history(nowMs(), cap, soh, prevSoc);
+    if (cap > 0) g_svcState.battCapAh = cap;
+    if (soh > 0) g_svcState.battSohPct = soh;
     u.burst.invalidate();
     g_svcState.lastId = id;
     snprintf(g_svcState.lastAction, sizeof(g_svcState.lastAction), "%s", act);
@@ -883,7 +1009,11 @@ static void pollUds(UdsData& u,ds_dpf::Clock* view,bool extra=false) {
     bool useMost = g_mostUds.ready();
     int s = -1;
     if (!useMost) {
-        u.burst.invalidate();
+        int cap = 0, soh = 0, prevSoc = 0;
+    u.readings.history(nowMs(), cap, soh, prevSoc);
+    if (cap > 0) g_svcState.battCapAh = cap;
+    if (soh > 0) g_svcState.battSohPct = soh;
+    u.burst.invalidate();
         if (u.zgwIp[0]) s = hsfz_connect(u.zgwIp, HSFZ_PORT, 800, err, sizeof(err));
         if (s < 0) {
             char disc[32] = "";

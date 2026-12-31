@@ -31,16 +31,27 @@ static const char kStateTmp[]  = "/fs/ram3/nbt-ds-service.tmp";
 
 static const unsigned char kEcuDde   = 0x12;
 static const unsigned char kEcuEgs   = 0x18;
+static const unsigned char kEcuIcm   = 0x1C;
+static const unsigned char kEcuEhc   = 0x29;
 static const unsigned char kEcuEmf   = 0x2A;
+static const unsigned char kEcuFem   = 0x40;
+static const unsigned char kEcuFzd   = 0x56;
 static const unsigned char kEcuKombi = 0x60;
 static const unsigned char kEcuFrm   = 0x72;
-static const unsigned char kEcuFem   = 0x40;
+static const unsigned char kEcuIhka  = 0x78;
 
 struct Snapshot {
     bool hasEgs;
     int  mbar[5];       // Clutches A..E fill pressure adaptation (mbar)
     int  ms[5];         // Clutches A..E rapid fill time adaptation (ms)
     int  emfMode;       // -1 = unknown/no EMF, 0 = Normal, 1 = Workshop Active
+    bool hasEhc;
+    int  ehcRlMm;       // Rear Left height (mm)
+    int  ehcRrMm;       // Rear Right height (mm)
+    int  ehcMode;       // EHC controller mode (1..9)
+    int  dpfLock;       // -1 = unknown, 0 = OK/Free, >0 = Blocked bitmask
+    int  battCapAh;     // Coded battery capacity (Ah), 0 if unknown
+    int  battSohPct;    // Battery SOH (%), 0 if unknown
     int  lastOk;        // -1 = none, 0 = error, 1 = success
     long long lastId;
     char lastAction[32];
@@ -50,6 +61,7 @@ struct Snapshot {
 inline void initSnapshot(Snapshot& s) {
     memset(&s, 0, sizeof(s));
     s.emfMode = -1;
+    s.dpfLock = -1;
     s.lastOk = -1;
 }
 
@@ -94,6 +106,8 @@ inline void writeSnapshot(const Snapshot& s) {
             "\"mbar\":[%d,%d,%d,%d,%d],"
             "\"ms\":[%d,%d,%d,%d,%d],"
             "\"emf_mode\":%d,"
+            "\"has_ehc\":%d,\"ehc_rl\":%d,\"ehc_rr\":%d,\"ehc_mode\":%d,"
+            "\"dpf_lock\":%d,\"batt_ah\":%d,\"batt_soh\":%d,"
             "\"last_id\":%lld,"
             "\"last_ok\":%d,"
             "\"last_action\":\"%s\","
@@ -101,7 +115,10 @@ inline void writeSnapshot(const Snapshot& s) {
             s.hasEgs ? 1 : 0,
             s.mbar[0], s.mbar[1], s.mbar[2], s.mbar[3], s.mbar[4],
             s.ms[0], s.ms[1], s.ms[2], s.ms[3], s.ms[4],
-            s.emfMode, s.lastId, s.lastOk, actEsc, msgEsc);
+            s.emfMode,
+            s.hasEhc ? 1 : 0, s.ehcRlMm, s.ehcRrMm, s.ehcMode,
+            s.dpfLock, s.battCapAh, s.battSohPct,
+            s.lastId, s.lastOk, actEsc, msgEsc);
     fclose(f);
     chmod(kStateTmp, 0644);
     rename(kStateTmp, kStateJson);
@@ -124,6 +141,20 @@ inline bool readSnapshot(Snapshot& s) {
     if (p) sscanf(p + 6, "%d,%d,%d,%d,%d", &s.ms[0], &s.ms[1], &s.ms[2], &s.ms[3], &s.ms[4]);
     p = strstr(buf, "\"emf_mode\":");
     if (p) sscanf(p + 11, "%d", &s.emfMode);
+    p = strstr(buf, "\"has_ehc\":");
+    if (p) { int hh = 0; sscanf(p + 10, "%d", &hh); s.hasEhc = (hh != 0); }
+    p = strstr(buf, "\"ehc_rl\":");
+    if (p) sscanf(p + 9, "%d", &s.ehcRlMm);
+    p = strstr(buf, "\"ehc_rr\":");
+    if (p) sscanf(p + 9, "%d", &s.ehcRrMm);
+    p = strstr(buf, "\"ehc_mode\":");
+    if (p) sscanf(p + 11, "%d", &s.ehcMode);
+    p = strstr(buf, "\"dpf_lock\":");
+    if (p) sscanf(p + 11, "%d", &s.dpfLock);
+    p = strstr(buf, "\"batt_ah\":");
+    if (p) sscanf(p + 10, "%d", &s.battCapAh);
+    p = strstr(buf, "\"batt_soh\":");
+    if (p) sscanf(p + 11, "%d", &s.battSohPct);
     p = strstr(buf, "\"last_id\":");
     if (p) sscanf(p + 10, "%lld", &s.lastId);
     p = strstr(buf, "\"last_ok\":");

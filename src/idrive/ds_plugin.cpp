@@ -1113,6 +1113,13 @@ static const char* svcRowAction(int row) {
     case 17: return "win_init_all";
     case 18: return "win_init_front";
     case 19: return "win_init_rear";
+    case 20: return "fuel_bleed_on";
+    case 21: return "fuel_bleed_off";
+    case 22: return "ehc_lowtol_on";
+    case 23: return "ehc_lowtol_off";
+    case 24: return "shd_init";
+    case 25: return "ihka_flaps";
+    case 26: return "lws_cal";
     default: return NULL;
     }
 }
@@ -1162,7 +1169,7 @@ static void refreshServicePage(bool force) {
         snprintf(g_svcShownHdr, sizeof(g_svcShownHdr), "%s", hdr);
     }
 
-    char rows[20][96];
+    char rows[27][96];
     snprintf(rows[0], sizeof(rows[0]), "%s",
              g_langEt ? "[>] Varskenda ZF 8HP & EMF olekut"
                       : "[>] Refresh ZF 8HP & EMF Status");
@@ -1228,12 +1235,33 @@ static void refreshServicePage(bool force) {
     snprintf(rows[19], sizeof(rows[0]), "%s%s",
              g_svcArmRow == 19 ? "[CONFIRM] " : "[!] ",
              g_langEt ? "Akende initsialiseerimine (Taga)" : "Window Initialization (Rear)");
+    snprintf(rows[20], sizeof(rows[0]), "%s%s",
+             g_svcArmRow == 20 ? "[CONFIRM] " : "[!] ",
+             g_langEt ? "Kutususepumba (EKP) ohutus SISSE" : "Diesel Fuel Pump Bleed ON (EKP)");
+    snprintf(rows[21], sizeof(rows[0]), "%s%s",
+             g_svcArmRow == 21 ? "[CONFIRM] " : "[!] ",
+             g_langEt ? "Kutususepumba (EKP) ohutus VALJA" : "Diesel Fuel Pump Bleed OFF (EKP)");
+    snprintf(rows[22], sizeof(rows[0]), "%s%s",
+             g_svcArmRow == 22 ? "[CONFIRM] " : "[!] ",
+             g_langEt ? "EHC Ohkvedrustus Low-Tol SISSE" : "EHC Air Suspension Low-Tol ON");
+    snprintf(rows[23], sizeof(rows[0]), "%s%s",
+             g_svcArmRow == 23 ? "[CONFIRM] " : "[!] ",
+             g_langEt ? "EHC Ohkvedrustus Low-Tol VALJA" : "EHC Air Suspension Low-Tol OFF");
+    snprintf(rows[24], sizeof(rows[0]), "%s%s",
+             g_svcArmRow == 24 ? "[CONFIRM] " : "[!] ",
+             g_langEt ? "Katuseluugi initsialiseerimine (FZD)" : "Sunroof / Panorama Init (FZD)");
+    snprintf(rows[25], sizeof(rows[0]), "%s%s",
+             g_svcArmRow == 25 ? "[CONFIRM] " : "[!] ",
+             g_langEt ? "Kliimaklappide adresseerimine (IHKA)" : "Climate Flaps Addressing (IHKA)");
+    snprintf(rows[26], sizeof(rows[0]), "%s%s",
+             g_svcArmRow == 26 ? "[CONFIRM] " : "[!] ",
+             g_langEt ? "Roolinurga anduri kalibr. (ICM 0 deg)" : "Steering Angle Calibration (ICM 0 deg)");
 
     unsigned h = 2166136261u ^ (g_langEt ? 1u : 0u);
-    for (int i = 0; i < 20; ++i) h = fnvStr(h, rows[i]);
+    for (int i = 0; i < 27; ++i) h = fnvStr(h, rows[i]);
     if (force || h != g_svcShownHash) {
         bmw::Map<unsigned, bmw::Variant>* m = new bmw::Map<unsigned, bmw::Variant>[1];
-        for (unsigned r = 0; r < 20u; ++r) m[0][r].obj = new TextCell(rows[r]);
+        for (unsigned r = 0; r < 27u; ++r) m[0][r].obj = new TextCell(rows[r]);
         bmw::DataTableBase t(m, 1u);
         g_app->updateModel(884u, t);
         g_svcShownHash = h;
