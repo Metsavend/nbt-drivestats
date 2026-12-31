@@ -846,9 +846,9 @@ static char g_svcShownHdr[160] = "";
 static unsigned g_svcShownHash = 0;
 
 static int fsPageToSlot(int fsPage) {
-    /* 0=X-Ray, 1=Gauges, 2=Fuel, 3=Engine3D, 4=0-100, 5=Inj3D, 6=Batt3D, 7=ZF8HP3D, 8=M-Grid, 9=Trace */
-    static const int kMap[10] = {7, 3, 0, 1, 2, 4, 5, 7, 8, 9};
-    if (fsPage < 0 || fsPage >= 10) return 7;
+    /* 0=X-Ray, 1=Turbo3D, 2=Fuel, 3=Engine3D, 4=Dpf3D, 5=Inj3D, 6=Batt3D, 7=ZF8HP3D, 8=0-100, 9=M-Grid, 10=Trace */
+    static const int kMap[11] = {7, 3, 0, 1, 1, 4, 5, 7, 2, 8, 9};
+    if (fsPage < 0 || fsPage >= 11) return 7;
     return kMap[fsPage];
 }
 
@@ -919,7 +919,10 @@ static bool sendFullscreenImage(bool force) {
     fm.coolantC = g_curEd.coolantC;
     fm.egsOilC = g_curEd.egsOilC;
     fm.sootG = g_curEd.sootG;
+    fm.ashG = g_curEd.ashG;
     fm.dpfTempC = g_curEd.dpfTempC;
+    fm.lastRegenKm = g_curEd.lastRegenKm;
+    fm.peakBoostBar = g_wt.peakBoostBar > g_curEd.boostBar ? g_wt.peakBoostBar : g_curEd.boostBar;
     fm.regenActive = g_curEd.regenActive;
     fm.socPct = g_curBd.socPct;
     fm.battV = g_curBd.voltageV;
@@ -1099,6 +1102,9 @@ static const char* svcRowAction(int row) {
     case 14: return "frm_tms_l";
     case 15: return "frm_tms_r";
     case 16: return "frm_tms_reset";
+    case 17: return "win_init_all";
+    case 18: return "win_init_front";
+    case 19: return "win_init_rear";
     default: return NULL;
     }
 }
@@ -1148,7 +1154,7 @@ static void refreshServicePage(bool force) {
         snprintf(g_svcShownHdr, sizeof(g_svcShownHdr), "%s", hdr);
     }
 
-    char rows[17][96];
+    char rows[20][96];
     snprintf(rows[0], sizeof(rows[0]), "%s",
              g_langEt ? "[>] Varskenda ZF 8HP & EMF olekut"
                       : "[>] Refresh ZF 8HP & EMF Status");
@@ -1205,12 +1211,21 @@ static void refreshServicePage(bool force) {
     snprintf(rows[16], sizeof(rows[0]), "%s%s",
              g_svcArmRow == 16 ? "[CONFIRM] " : "[!] ",
              g_langEt ? "FRM3 Esitule TMS Reset (V+P)" : "FRM3 Headlight TMS Reset (L+R)");
+    snprintf(rows[17], sizeof(rows[0]), "%s%s",
+             g_svcArmRow == 17 ? "[CONFIRM] " : "[!] ",
+             g_langEt ? "Akende initsialiseerimine (Koik 4)" : "Window Initialization (All 4)");
+    snprintf(rows[18], sizeof(rows[0]), "%s%s",
+             g_svcArmRow == 18 ? "[CONFIRM] " : "[!] ",
+             g_langEt ? "Akende initsialiseerimine (Esi)" : "Window Initialization (Front)");
+    snprintf(rows[19], sizeof(rows[0]), "%s%s",
+             g_svcArmRow == 19 ? "[CONFIRM] " : "[!] ",
+             g_langEt ? "Akende initsialiseerimine (Taga)" : "Window Initialization (Rear)");
 
     unsigned h = 2166136261u ^ (g_langEt ? 1u : 0u);
-    for (int i = 0; i < 17; ++i) h = fnvStr(h, rows[i]);
+    for (int i = 0; i < 20; ++i) h = fnvStr(h, rows[i]);
     if (force || h != g_svcShownHash) {
         bmw::Map<unsigned, bmw::Variant>* m = new bmw::Map<unsigned, bmw::Variant>[1];
-        for (unsigned r = 0; r < 17u; ++r) m[0][r].obj = new TextCell(rows[r]);
+        for (unsigned r = 0; r < 20u; ++r) m[0][r].obj = new TextCell(rows[r]);
         bmw::DataTableBase t(m, 1u);
         g_app->updateModel(884u, t);
         g_svcShownHash = h;
@@ -1449,7 +1464,7 @@ static bool onOpenFsTab(void*, const bmw::Parcel&) {
 
 static bool onFsNext(void*, const bmw::Parcel&) {
     g_regen.cancel();
-    g_fsPage = (g_fsPage + 1) % 10;
+    g_fsPage = (g_fsPage + 1) % 11;
     updateDpfFocus(nowMs());
     refreshRegen(false);
     sendFullscreenImage(true);
@@ -1458,7 +1473,7 @@ static bool onFsNext(void*, const bmw::Parcel&) {
 
 static bool onFsPrev(void*, const bmw::Parcel&) {
     g_regen.cancel();
-    g_fsPage = (g_fsPage + 9) % 10;
+    g_fsPage = (g_fsPage + 10) % 11;
     updateDpfFocus(nowMs());
     refreshRegen(false);
     sendFullscreenImage(true);

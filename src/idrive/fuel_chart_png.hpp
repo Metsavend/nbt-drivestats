@@ -1474,7 +1474,10 @@ struct CarXrayData {
     double egsOilC;
     double extC;
     double sootG;
+    double ashG;
     double dpfTempC;
+    double lastRegenKm;
+    double peakBoostBar;
     int regenActive;
     double boostBar;
     double socPct;
@@ -1666,7 +1669,10 @@ struct FullscreenMeta {
     double coolantC;
     double egsOilC;
     double sootG;
+    double ashG;
     double dpfTempC;
+    double lastRegenKm;
+    double peakBoostBar;
     int regenActive;
     double socPct;
     double battV;
@@ -1839,20 +1845,20 @@ static unsigned renderFullscreenCockpitPng(const FullscreenMeta& m, uint8_t* out
     fillRect(rgb, W, H, 320, 0, 320, 3, 24, 62, 168);
     fillRect(rgb, W, H, 640, 0, 320, 3, 224, 34, 46);
 
-    /* Slim top tab bar (10 pages, y=6..30) */
-    static const char* kTabsEn[10] = {"X-RAY", "GAUGES", "FUEL", "ENGINE", "0-100", "INJ", "BATT", "ZF 8HP", "M-GRID", "TRACE"};
-    static const char* kTabsEt[10] = {"RONTG", "KELLAD", "KUTUS", "MOOTOR", "0-100", "PIHUST", "AKU", "ZF 8HP", "M-GRID", "GRAAFIK"};
-    int tx = 8;
-    for (int i = 0; i < 10; ++i) {
+    /* Slim top tab bar (11 pages, y=6..30) */
+    static const char* kTabsEn[11] = {"X-RAY", "TURBO", "FUEL", "ENGINE", "DPF", "INJ", "BATT", "ZF 8HP", "0-100", "M-GRID", "TRACE"};
+    static const char* kTabsEt[11] = {"RONTG", "TURBO", "KUTUS", "MOOTOR", "DPF", "PIHUST", "AKU", "ZF 8HP", "0-100", "M-GRID", "GRAAFIK"};
+    int tx = 6;
+    for (int i = 0; i < 11; ++i) {
         const char* lbl = et ? kTabsEt[i] : kTabsEn[i];
-        int tw = 61;
+        int tw = 56;
         bool act = (i == m.fsPage);
         if (act) {
             drawBox(rgb, W, H, tx, 6, tw, 24, 175, 62, 12, 255, 138, 44);
-            ds_font::drawSmoothCentered(rgb, W, H, tx + tw / 2, 11, lbl, 11, 255, 255, 255);
+            ds_font::drawSmoothCentered(rgb, W, H, tx + tw / 2, 11, lbl, 10, 255, 255, 255);
         } else {
             drawBox(rgb, W, H, tx, 6, tw, 24, 20, 25, 34, 52, 64, 82);
-            ds_font::drawSmoothCentered(rgb, W, H, tx + tw / 2, 11, lbl, 11, 155, 170, 190);
+            ds_font::drawSmoothCentered(rgb, W, H, tx + tw / 2, 11, lbl, 10, 155, 170, 190);
         }
         tx += tw + 3;
     }
@@ -1874,7 +1880,28 @@ static unsigned renderFullscreenCockpitPng(const FullscreenMeta& m, uint8_t* out
     /* Full-Width Main Stage (944 x 342) */
     drawBox(rgb, W, H, 6, 35, 948, 346, 5, 7, 10, 54, 68, 88);
 
-    if (m.fsPage == 3) {
+    if (m.fsPage == 1) {
+        /* 3D STUDIO TWIN-SCROLL TURBO VIEW */
+        fillRect(rgb, W, H, 8, 37, 944, 342, 4, 5, 8);
+        blitSprite3d(rgb, W, H, 480, 168, ds_sprites3d::kTurbo);
+        snprintf(buf, sizeof(buf), "%.2f bar", m.boostBar);
+        ds_font::drawSmoothCentered(rgb, W, H, 480, 286, buf, 32, 255, 152, 58);
+        ds_font::drawSmoothCentered(rgb, W, H, 480, 328, et ? "TURBO ROHK (LIVE)" : "BOOST PRESSURE (LIVE)", 13, 155, 172, 196);
+
+        snprintf(buf, sizeof(buf), "%.2f bar", m.peakBoostBar);
+        drawMetricTile3d(rgb, W, H, 22, 56, 258, 92, et ? "TIPPROHK (PEAK)" : "PEAK BOOST", buf, 255, 188, 72);
+        snprintf(buf, sizeof(buf), "%.0f C", m.iatC);
+        drawMetricTile3d(rgb, W, H, 22, 160, 258, 92, et ? "SISSELASKE TEMP" : "INTAKE AIR TEMP", buf, 72, 198, 255);
+        snprintf(buf, sizeof(buf), "%.0f rpm", m.rpm);
+        drawMetricTile3d(rgb, W, H, 22, 264, 258, 92, et ? "MOOTORI POORDED" : "ENGINE RPM", buf, 242, 246, 255);
+
+        snprintf(buf, sizeof(buf), "%.0f bar", m.railBar);
+        drawMetricTile3d(rgb, W, H, 680, 56, 258, 92, et ? "KUTUSELATI ROHK" : "RAIL PRESSURE", buf, 110, 232, 162);
+        snprintf(buf, sizeof(buf), "%.0f C", m.oilC);
+        drawMetricTile3d(rgb, W, H, 680, 160, 258, 92, et ? "MOOTORIOLI" : "ENGINE OIL", buf, 255, 168, 66);
+        snprintf(buf, sizeof(buf), "%.1f L/100", m.liveL100);
+        drawMetricTile3d(rgb, W, H, 680, 264, 258, 92, et ? "HETKEKULU" : "INSTANT FUEL", buf, 195, 212, 235);
+    } else if (m.fsPage == 3) {
         /* 3D STUDIO ENGINE VIEW */
         fillRect(rgb, W, H, 8, 37, 944, 342, 4, 5, 8);
         blitSprite3d(rgb, W, H, 480, 172, ds_sprites3d::kEngine);
@@ -1904,43 +1931,85 @@ static unsigned renderFullscreenCockpitPng(const FullscreenMeta& m, uint8_t* out
             snprintf(buf, sizeof(buf), "%.0f km", m.rangeKm);
             drawMetricTile3d(rgb, W, H, 680, 264, 258, 92, et ? "SOIDUULATUS" : "RANGE", buf, 195, 212, 235);
         }
-    } else if (m.fsPage == 5) {
-        /* 3D STUDIO COMMON-RAIL INJECTORS VIEW */
+    } else if (m.fsPage == 4) {
+        /* 3D STUDIO DPF CANISTER VIEW */
         fillRect(rgb, W, H, 8, 37, 944, 342, 4, 5, 8);
-        blitSprite3d(rgb, W, H, 480, 146, ds_sprites3d::kInjector);
+        blitSprite3d(rgb, W, H, 480, 166, ds_sprites3d::kDpf);
+        snprintf(buf, sizeof(buf), "%.1f g  %s", m.sootG, et ? "TAHM" : "SOOT");
+        ds_font::drawSmoothCentered(rgb, W, H, 480, 272, buf, 30,
+                                    m.sootG > 32.0 ? 255 : m.sootG > 22.0 ? 250 : 82,
+                                    m.sootG > 32.0 ? 84  : m.sootG > 22.0 ? 190 : 232,
+                                    m.sootG > 32.0 ? 72  : m.sootG > 22.0 ? 58  : 142);
+        if (m.regenActive) {
+            drawBox(rgb, W, H, 365, 318, 230, 32, 165, 58, 12, 255, 145, 48);
+            ds_font::drawSmoothCentered(rgb, W, H, 480, 326, et ? "REGENERATSIOON KAIB!" : "REGENERATION ACTIVE!", 14, 255, 255, 255);
+        } else {
+            ds_font::drawSmoothCentered(rgb, W, H, 480, 322, et ? "DPF OLEK: VALMIS / OK" : "DPF STATUS: STANDBY / OK", 14, 155, 175, 200);
+        }
+
+        snprintf(buf, sizeof(buf), "%.0f C", m.dpfTempC);
+        drawMetricTile3d(rgb, W, H, 22, 56, 258, 92, et ? "DPF HEITGAASI TEMP" : "DPF EXHAUST TEMP", buf, 255, 152, 58);
+        snprintf(buf, sizeof(buf), "%.1f g", m.ashG);
+        drawMetricTile3d(rgb, W, H, 22, 160, 258, 92, et ? "TUHAMASS (ASH)" : "ASH MASS", buf, 195, 212, 235);
+        snprintf(buf, sizeof(buf), "%.0f km", m.lastRegenKm);
+        drawMetricTile3d(rgb, W, H, 22, 264, 258, 92, et ? "VIIMANE REGEN" : "SINCE LAST REGEN", buf, 72, 198, 255);
+
+        snprintf(buf, sizeof(buf), "%.0f C", m.coolantC);
+        drawMetricTile3d(rgb, W, H, 680, 56, 258, 92, et ? "JAHUTUSVEDELIK" : "COOLANT TEMP", buf, 110, 210, 255);
+        snprintf(buf, sizeof(buf), "%.0f C", m.oilC);
+        drawMetricTile3d(rgb, W, H, 680, 160, 258, 92, et ? "MOOTORIOLI" : "ENGINE OIL", buf, 255, 178, 72);
+        snprintf(buf, sizeof(buf), "%.2f bar", m.boostBar);
+        drawMetricTile3d(rgb, W, H, 680, 264, 258, 92, et ? "TURBO ROHK" : "BOOST PRESSURE", buf, 110, 232, 162);
+    } else if (m.fsPage == 5) {
+        /* 3D STUDIO DYNAMIC 4 / 6 / 8 COMMON-RAIL INJECTORS VIEW */
+        fillRect(rgb, W, H, 8, 37, 944, 342, 4, 5, 8);
         int nc = m.cylCount >= 4 && m.cylCount <= 8 ? m.cylCount : 4;
-        int bw = nc <= 4 ? 76 : (nc <= 6 ? 56 : 44);
-        int gap = nc <= 4 ? 10 : 6;
+        int bw = nc <= 4 ? 76 : (nc <= 6 ? 58 : 45);
+        int gap = nc <= 4 ? 12 : (nc <= 6 ? 8 : 5);
         int totalW = nc * bw + (nc - 1) * gap;
         int bx0 = 480 - totalW / 2;
+        /* Brushed stainless Common-Rail bar across the top of all N injectors */
+        int rx0 = bx0 + 8, rw = totalW - 16;
+        fillRect(rgb, W, H, rx0, 62, rw, 18, 98, 106, 118);
+        fillRect(rgb, W, H, rx0, 65, rw, 5, 210, 218, 228);
+        fillRect(rgb, W, H, rx0, 74, rw, 4, 62, 68, 78);
+        fillRect(rgb, W, H, rx0 - 10, 64, 10, 14, 140, 148, 160);
+        fillRect(rgb, W, H, rx0 + rw, 64, 10, 14, 140, 148, 160);
         for (int i = 0; i < nc; ++i) {
+            int bx = bx0 + i * (bw + gap);
+            int cx = bx + bw / 2;
+            /* Metallic high-pressure feed pipe from rail to injector */
+            fillRect(rgb, W, H, cx - 2, 80, 4, 24, 175, 184, 196);
+            fillRect(rgb, W, H, cx - 5, 78, 10, 6, 130, 138, 150);
+            /* Stamp razor-sharp 3D single piezo injector aligned directly over CYL i+1 */
+            blitSprite3d(rgb, W, H, cx, 170, ds_sprites3d::kSingleInjector);
+
             double v = m.inj[i];
             double av = v < 0 ? -v : v;
             uint8_t br = av > 3.0 ? 225 : av > 1.5 ? 235 : 58;
             uint8_t bg = av > 3.0 ? 64  : av > 1.5 ? 175 : 215;
             uint8_t bb = av > 3.0 ? 64  : av > 1.5 ? 42  : 112;
-            int bx = bx0 + i * (bw + gap);
             drawBox(rgb, W, H, bx, 252, bw, 68, 12, 18, 24, br, bg, bb);
             snprintf(buf, sizeof(buf), "%s %d", et ? "SIL" : "CYL", i + 1);
-            ds_font::drawSmoothCentered(rgb, W, H, bx + bw / 2, 260, buf, 12, 185, 200, 220);
+            ds_font::drawSmoothCentered(rgb, W, H, cx, 260, buf, 12, 185, 200, 220);
             snprintf(buf, sizeof(buf), "%+.2f", v);
-            ds_font::drawSmoothCentered(rgb, W, H, bx + bw / 2, 284, buf, nc <= 4 ? 18 : 14, br, bg, bb);
+            ds_font::drawSmoothCentered(rgb, W, H, cx, 284, buf, nc <= 4 ? 18 : 14, br, bg, bb);
         }
         ds_font::drawSmoothCentered(rgb, W, H, 480, 336, et ? "PIHUSTITE KORREKTSIOON (mg/hub)" : "INJECTOR CORRECTION (mg/hub)", 12, 130, 148, 172);
 
         snprintf(buf, sizeof(buf), "%.0f bar", m.railBar);
-        drawMetricTile3d(rgb, W, H, 22, 56, 236, 92, et ? "KUTUSELATI ROHK" : "RAIL PRESSURE", buf, 72, 198, 255);
+        drawMetricTile3d(rgb, W, H, 22, 56, 220, 92, et ? "KUTUSELATI ROHK" : "RAIL PRESSURE", buf, 72, 198, 255);
         snprintf(buf, sizeof(buf), "%.1f L/100", m.liveL100);
-        drawMetricTile3d(rgb, W, H, 22, 160, 236, 92, et ? "HETKEKULU" : "INSTANT FUEL", buf, 245, 248, 255);
+        drawMetricTile3d(rgb, W, H, 22, 160, 220, 92, et ? "HETKEKULU" : "INSTANT FUEL", buf, 245, 248, 255);
         snprintf(buf, sizeof(buf), "%.0f C", m.coolantC);
-        drawMetricTile3d(rgb, W, H, 22, 264, 236, 92, et ? "JAHUTUSVEDELIK" : "COOLANT TEMP", buf, 150, 210, 255);
+        drawMetricTile3d(rgb, W, H, 22, 264, 220, 92, et ? "JAHUTUSVEDELIK" : "COOLANT TEMP", buf, 150, 210, 255);
 
         snprintf(buf, sizeof(buf), "%.0f C", m.oilC);
-        drawMetricTile3d(rgb, W, H, 702, 56, 236, 92, et ? "MOOTORIOLI" : "ENGINE OIL", buf, 255, 168, 66);
+        drawMetricTile3d(rgb, W, H, 718, 56, 220, 92, et ? "MOOTORIOLI" : "ENGINE OIL", buf, 255, 168, 66);
         snprintf(buf, sizeof(buf), "%.1f L/100", m.avgL100);
-        drawMetricTile3d(rgb, W, H, 702, 160, 236, 92, et ? "KESKMINE KULU" : "AVG FUEL", buf, 110, 232, 162);
+        drawMetricTile3d(rgb, W, H, 718, 160, 220, 92, et ? "KESKMINE KULU" : "AVG FUEL", buf, 110, 232, 162);
         snprintf(buf, sizeof(buf), "%.0f rpm", m.rpm);
-        drawMetricTile3d(rgb, W, H, 702, 264, 236, 92, et ? "POORDED" : "ENGINE RPM", buf, 242, 246, 255);
+        drawMetricTile3d(rgb, W, H, 718, 264, 220, 92, et ? "POORDED" : "ENGINE RPM", buf, 242, 246, 255);
     } else if (m.fsPage == 6) {
         /* 3D STUDIO BATTERY / IBS VIEW */
         fillRect(rgb, W, H, 8, 37, 944, 342, 4, 5, 8);

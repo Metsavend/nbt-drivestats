@@ -722,6 +722,40 @@ static bool svcExecAction(int sock, const char* act, ds_service::Snapshot& st) {
         return false;
     }
 
+    // Power Window Initialization (FH_EINLERNEN):
+    //   FRM3 (0x72, F10/F11/F01/F25): 31 01 A1 79 <el>
+    //   FEM  (0x40, F30/F31/F20/F32): 31 01 A1 7B <el> 02 (with pinch protection)
+    //   <el>: 0x40 = All 4, 0x21 = Front L+R, 0x22 = Rear L+R
+    if (strcmp(act, "win_init_all") == 0 || strcmp(act, "win_init_front") == 0 || strcmp(act, "win_init_rear") == 0) {
+        const unsigned char el = strcmp(act, "win_init_front") == 0 ? 0x21
+                               : strcmp(act, "win_init_rear") == 0  ? 0x22 : 0x40;
+        const char* wName = (el == 0x21) ? "Front" : (el == 0x22) ? "Rear" : "All 4";
+        (void)svcTxRx(sock, ds_service::kEcuFrm, ext, 2, resp, sizeof(resp), 500);
+        unsigned char frmCmd[5] = {0x31, 0x01, 0xA1, 0x79, el};
+        int r1 = svcTxRx(sock, ds_service::kEcuFrm, frmCmd, 5, resp, sizeof(resp), 2000);
+        if (r1 >= 3 && resp[0] == 0x71) {
+            snprintf(st.lastMsg, sizeof(st.lastMsg), "FRM3 Window Init started (%s windows)!", wName);
+            return true;
+        }
+        if (r1 >= 3 && resp[0] == 0x7F) {
+            snprintf(st.lastMsg, sizeof(st.lastMsg), "FRM3 Window Init: %s", ds_service::nrcText(resp[2]));
+            return false;
+        }
+        (void)svcTxRx(sock, ds_service::kEcuFem, ext, 2, resp, sizeof(resp), 500);
+        unsigned char femCmd[6] = {0x31, 0x01, 0xA1, 0x7B, el, 0x02};
+        int r2 = svcTxRx(sock, ds_service::kEcuFem, femCmd, 6, resp, sizeof(resp), 2000);
+        if (r2 >= 3 && resp[0] == 0x71) {
+            snprintf(st.lastMsg, sizeof(st.lastMsg), "FEM Window Init started (%s windows)!", wName);
+            return true;
+        }
+        if (r2 >= 3 && resp[0] == 0x7F) {
+            snprintf(st.lastMsg, sizeof(st.lastMsg), "FEM Window Init: %s", ds_service::nrcText(resp[2]));
+            return false;
+        }
+        snprintf(st.lastMsg, sizeof(st.lastMsg), "Window Init: neither FRM3 (0x72) nor FEM (0x40) responded");
+        return false;
+    }
+
     snprintf(st.lastMsg, sizeof(st.lastMsg), "Unknown service action: %s", act);
     return false;
 }
