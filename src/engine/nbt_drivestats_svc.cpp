@@ -1414,6 +1414,7 @@ int main() {
     bool havePrevCons = false;
     unsigned prevCons = 0;
     double liveL100 = -1.0;
+    double liveWinDist = 0.0, liveWinFuel = 0.0, liveWinSec = 0.0;
 
     while (!g_stop) {
         int sleepUs = (g_fastPollMs <= 250) ? 200000 : ((g_fastPollMs <= 500) ? 250000 : 500000);
@@ -1489,9 +1490,19 @@ int main() {
                 prevCons = cds.consRaw;
                 havePrevCons = true;
             }
-            if (distKm > 0.0005 && fuelMl >= 0.0) {
-                liveL100 = fuelMl / (10.0 * distKm);
-                if (liveL100 > 30.0) liveL100 = 30.0;
+            if (cds.speedKmh < 3.0) {
+                liveWinDist = 0.0; liveWinFuel = 0.0; liveWinSec = 0.0;
+                liveL100 = 0.0;
+            } else {
+                liveWinDist += distKm;
+                liveWinFuel += fuelMl;
+                liveWinSec += dtSec;
+                if (liveWinSec >= 1.2 && liveWinDist > 0.002) {
+                    double inst = liveWinFuel / (10.0 * liveWinDist);
+                    if (inst > 30.0) inst = 30.0;
+                    liveL100 = (liveL100 > 0.0) ? (0.55 * liveL100 + 0.45 * inst) : inst;
+                    liveWinDist = 0.0; liveWinFuel = 0.0; liveWinSec = 0.0;
+                }
             }
             bool p1 = ringAdd(r1, distKm, fuelMl);
             bool p10 = ringAdd(r10, distKm, fuelMl);
