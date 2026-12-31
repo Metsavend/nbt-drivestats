@@ -5,24 +5,27 @@
 
 > **Website, Guides & BMW NBT Manager (Android APK):** **[https://nbt.metsavend.ee](https://nbt.metsavend.ee)**
 
-![NBT-DriveStats v0.7.0 — 6x 3D Widescreen Studio Views & Official BMW ISTA Service](docs/drivestats-3d-showcase.jpg)
+![NBT-DriveStats v0.7.2 — 7x 3D Widescreen Studio Views & Official BMW ISTA Service](docs/drivestats-3d-showcase.jpg)
+
+![NBT-DriveStats v0.7.2 — Native 3D Metallic Bevelled Fuel History](docs/drivestats-fuel-3d.png)
 
 ![NBT-DriveStats Live on BMW F11 NBT](docs/drivestats-showcase.jpg)
 
-Standalone **BMW NBT (iDrive 4, QNX 6.5.0 x86)** native iDrive app under **Vehicle information** providing **6× native 3D Widescreen Studio views**, a **Complete Official BMW ISTA Service Suite** (ZF 8HP Clutches, EMF Parking Brake, Battery Registration, CBS Resets, Diesel Fuel Bleed, EHC Air Suspension, FRM3/FEM Headlight & Window Init, Sunroof, IHKA Flaps, Steering Angle), **BMW Car X-Ray with live xDrive torque**, **50 auto-detected BMW F-Series ECU profiles**, Fuel History, 200 ms Boost Gauges / M-Grid / Trace, Performance Timer, and **30-ECU OBD-Free Fault Diagnostics** with a 197,884-record BMW DTC dictionary.
+Standalone **BMW NBT (iDrive 4, QNX 6.5.0 x86)** native iDrive app under **Vehicle information** providing **7× native 3D Widescreen Studio views** (Turbo, 3D Metallic Fuel History, Engine, DPF, Dynamic 4/6/8 Injectors, Battery/IBS, ZF 8HP Gearbox), a **Complete Official BMW ISTA Service Suite** (ZF 8HP Clutches, EMF Parking Brake, Battery Registration, CBS Resets, Diesel Fuel Bleed, EHC Air Suspension, FRM3/FEM Headlight & Window Init, Sunroof, IHKA Flaps, Steering Angle), **BMW Car X-Ray with live xDrive torque**, **50 auto-detected BMW F-Series ECU profiles**, 200 ms Boost Gauges / M-Grid / Trace, Performance Timer, and **30-ECU OBD-Free Fault Diagnostics** with a 197,884-record BMW DTC dictionary.
 
 > **100% OBD-Free Native MOST Diagnostics:** CarDataService (CDS) telemetry, multi-ECU UDS diagnostics, and all BMW ISTA service routines run directly over the head unit's internal BMW MOST bus (`06/F0/050`) — no OBD dongle, ENET cable, PC, or phone required during driving.
 
 ---
 
-## Key Features (`v0.7.0` / R7)
+## Key Features (`v0.7.2` / R7.2)
 
-### 1. 6× Native 3D Widescreen Studio Views (`960×385` ID4, 11 Tabs)
+### 1. 7× Native 3D Widescreen Studio Views (`960×385` ID4, 11 Tabs)
 - **Turbo 3D (`TURBO`)** — 3D Twin-Scroll Turbocharger + live Boost (`bar`), Peak Boost, Intake Air (`°C`), RPM, Rail Pressure (`bar`), Engine Oil (`°C`), and smooth Instant Fuel (`L/100`).
+- **3D Metallic Fuel History (`FUEL`)** — Native `944×342` widescreen 15-bar chart with **3D metallic bevelled bars**, specular top caps, recessed tracks, dashed average line, `1 km` / `10 km` persisted switching, and 4 studio stat cards (`INTERVAL`, `AVERAGE`, `MINIMUM`, `MAXIMUM`).
 - **Engine 3D (`ENGINE`)** — 3D metallic turbo engine + Oil `°C`, Coolant `°C`, **Fuel Temp (`0x4459`, `°C`)**, RPM, Boost (`bar`), Rail (`bar`), and **Oil Pressure (`0x4B5E`, `bar`, when sensor fitted)** or DPF Soot & Diff Pressure.
 - **DPF 3D (`DPF`)** — 3D stainless DPF canister + Soot (`g`), **DPF Differential Pressure (`0x44F8`, `hPa`)**, Ash (`g`), Exhaust Temp (`°C`), km since last regen, and live Regen status.
 - **Dynamic 4 / 6 / 8 Injectors 3D (`INJ`)** — brushed stainless Common-Rail + **exact 4, 6, or 8 3D piezo injectors** matching your engine's cylinder count directly above color-coded `CYL 1..N` (`mg/hub`) cards + **Current Injection Qty (`0x45D4`, `mg/hub`)**, Fuel Temp (`°C`), Rail, smooth Instant/Avg Fuel, and RPM.
-- **Battery / IBS 3D (`BATT`)** — 3D BMW AGM battery + live `SoC %` progress bar, IBS Voltage (`V`), Battery Temp (`°C`), IBS Current (`A`), Charge State, Outside Temp, and RPM.
+- **Battery / IBS 3D (`BATT`)** — 3D BMW AGM battery + live `SoC %` progress bar (`0x4023` + `0x42A2` fallback), IBS Voltage (`V`), Battery Temp (`°C`), corrected IBS Current (`+A` = Charging / `-A` = Discharging), Charge State, Outside Temp, and RPM.
 - **ZF 8HP Gearbox 3D (`ZF 8HP`)** — 3D ZF 8HP automatic transmission + ATF Oil (`°C`) & Gear + live **Clutch A–E Fill Pressures (`mbar`, `22 41 3A`)** and **Rapid Fill Times (`ms`, `22 41 40`)** with automatic health color-coding.
 
 ---
@@ -73,7 +76,7 @@ All routines are verified byte-for-byte from BMW F-series SGBD (`.prg`) definiti
 
 ## BMW NBT Manager v1.8.0 (Android Companion App)
 
-Pair `NBT-DriveStats v0.7.0` with the free **[BMW NBT Manager](https://nbt.metsavend.ee)** Android app over your car's Wi-Fi (`http://192.168.105.1:8000`) for:
+Pair `NBT-DriveStats v0.7.2` with the free **[BMW NBT Manager](https://nbt.metsavend.ee)** Android app over your car's Wi-Fi (`http://192.168.105.1:8000`) for:
 - **1-Click Wireless Installs & Updates** with safe A/B slots and Dual-Network 4G/5G + Car Wi-Fi routing.
 - **1-Click Shareable Car Health Report** — combines 30-ECU DTCs + ZF 8HP Clutches + Injectors + DPF + Battery Ah/SOH + EHC Air Suspension heights into one clean report ready to share via WhatsApp/Telegram.
 - **Sub-Tabbed `Car` (Faults / Live Cockpit / Service) & `Settings` (App & Car / SSH & ENET / ISTA Pack)** views with photorealistic 3D hardware visuals and full EN/ET UI.
@@ -83,7 +86,7 @@ Pair `NBT-DriveStats v0.7.0` with the free **[BMW NBT Manager](https://nbt.metsa
 ## Installation
 
 1. **1-Click Wireless (Recommended):** Open **BMW NBT Manager v1.8.0** → **Add-ons** → **1. Download** → **2. Install to Car** → **Reboot NBT**.
-2. **Manual Zip:** Download `NBT-DriveStats-v0.7.0-Addon.zip` from [Releases](https://github.com/Metsavend/nbt-drivestats/releases) and install via **Local .zip** in BMW NBT Manager or the NBT WebUI.
+2. **Manual Zip:** Download `NBT-DriveStats-v0.7.2-Addon.zip` from [Releases](https://github.com/Metsavend/nbt-drivestats/releases) and install via **Local .zip** in BMW NBT Manager or the NBT WebUI.
 3. **Python / Manual ENET Install:** See [installer/INSTALL.md](installer/INSTALL.md).
 
 ---
