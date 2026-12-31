@@ -2043,11 +2043,13 @@ static unsigned renderFullscreenCockpitPng(const FullscreenMeta& m, uint8_t* out
         /* 3D STUDIO BATTERY / IBS VIEW */
         fillRect(rgb, W, H, 8, 37, 944, 342, 4, 5, 8);
         blitSprite3d(rgb, W, H, 480, 164, ds_sprites3d::kBattery);
-        snprintf(buf, sizeof(buf), "%.0f %%  SoC", m.socPct);
+        const bool haveSoc = (m.valid & ds_valid::SOC) != 0;
+        if (haveSoc) snprintf(buf, sizeof(buf), "%.0f %%  SoC", m.socPct);
+        else snprintf(buf, sizeof(buf), "-- %%  SoC");
         ds_font::drawSmoothCentered(rgb, W, H, 480, 276, buf, 30, 82, 204, 255);
         /* Dynamic SoC charge bar below */
         drawBox(rgb, W, H, 370, 322, 220, 20, 14, 20, 30, 56, 80, 110);
-        int fillW = (int)(m.socPct * 2.16);
+        int fillW = haveSoc ? (int)(m.socPct * 2.16) : 0;
         if (fillW < 0) fillW = 0; if (fillW > 216) fillW = 216;
         uint8_t sr = m.socPct < 45.0 ? 235 : m.socPct < 65.0 ? 245 : 42;
         uint8_t sg = m.socPct < 45.0 ? 72  : m.socPct < 65.0 ? 185 : 178;

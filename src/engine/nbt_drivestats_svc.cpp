@@ -365,7 +365,21 @@ static void pollPowertrain(int s,UdsData& u) {
         case 6: readGroup(s,u,AMPS,BAT_TEMP); break;
         case 7: readGroup(s,u,CYL5,CYL6); break;
         }
-        if (u.phase==6) readValue(s,u,SOC,550);
+        if (u.phase==6) {
+            readValue(s,u,SOC,550);
+            // Fallback for DDE7 N47/N57 where 0x4023 is unavailable: read Soc_rel (0x42A2, 0.001526 %/bit)
+            if (c.engine->indirect && !c.fresh(SOC,nowMs())) {
+                unsigned char sb[16];
+                if (udsReadDidList(s,HSFZ_ECU_DDE,0x42A2,2,sb,sizeof(sb),400)>=2) {
+                    unsigned raw=((unsigned)sb[0]<<8)|sb[1];
+                    double soc=(double)raw*0.001526;
+                    if (soc>=0.0 && soc<=100.5) {
+                        if (soc>100.0) soc=100.0;
+                        c.val[SOC]=soc; c.seen[SOC]=nowMs();
+                    }
+                }
+            }
+        }
         if (u.phase==0 || u.phase==4) readGroup(s,u,RPM,AIR_TEMP);
         if (u.phase==2 || u.phase==7) readGroup(s,u,COOLANT,OIL);
         if (c.engine->indirect) {

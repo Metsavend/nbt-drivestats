@@ -97,7 +97,9 @@ struct Cache {
     }
     bool accept(unsigned k,const unsigned char* b,int n,long long now) {
         const Field* f=field(k);
-        if (!b || !f || !f->width || n<f->offset+f->bytes() || (f->size && n!=f->size)) return false;
+        if (!b || !f || !f->width || n<f->offset+f->bytes()) return false;
+        if (f->did==0x4023) { if (n<18) return false; }
+        else if (f->size && n!=f->size) return false;
         if (f->did==0xAC46 && b[5]!=1) return false;
         if (f->did==0xAC39 && (b[1]==0 || b[1]>100)) return false;
         unsigned v=0;
@@ -107,6 +109,8 @@ struct Cache {
         long long signedValue=v;
         if (f->width<0 && signedValue>=range/2) signedValue-=range;
         double x=signedValue*f->factor+f->add;
+        // BMW DDE7 IIBAT (0x4286) reports charging current as negative; flip so + = CHARGING, - = DISCHARGING.
+        if (k==AMPS && f->did==0x4286) x=-x;
         if (!plausible(k,x,source(k)->kind)) return false;
         if (k==CYLINDERS) {
             if (x>engine->cap) return false;
@@ -114,7 +118,7 @@ struct Cache {
         }
         if ((k==SOC || k==HISTORY) && f->did==0x4023) {
             historyTime=0;
-            if (n==28) {
+            if (n>=19) {
                 capacity=b[0]; health=b[1]; previous=b[18];
                 historyTime=now;
             }
