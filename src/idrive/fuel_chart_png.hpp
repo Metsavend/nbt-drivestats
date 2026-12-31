@@ -16,6 +16,7 @@
 #include "bmw_dtc_db.hpp"
 #include "smooth_font.hpp"
 #include "xray_bg_f11.hpp"
+#include "ds_sprites_3d.hpp"
 
 namespace ds_chart {
 
@@ -1656,7 +1657,7 @@ static unsigned renderCarXrayPng(const CarXrayData& x, uint8_t* outPng, bool et 
 }
 
 struct FullscreenMeta {
-    int fsPage;        /* 0=X-Ray, 1=Sport, 2=Fuel, 3=Engine, 4=Perf, 5=Inj, 6=Batt */
+    int fsPage;        /* 0=X-Ray, 1=Sport, 2=Fuel, 3=Engine3D, 4=Perf, 5=Inj3D, 6=Batt3D, 7=ZF8HP3D, 8=MGrid, 9=Trace */
     int pollMs;
     double speedKmh;
     double boostBar;
@@ -1669,14 +1670,56 @@ struct FullscreenMeta {
     int regenActive;
     double socPct;
     double battV;
+    double battCurrentA;
+    double battTempC;
     double liveL100;
+    double avgL100;
     double rangeKm;
     double maxG;
+    double rpm;
+    double iatC;
+    double extC;
+    int cylCount;
+    double inj[8];
+    int hasEgs;
+    int mbar[5];
+    int ms[5];
+    unsigned valid;
     int udsOk;
     int battOk;
     char egsGear[8];
     int family;
 };
+
+static void blitSprite3d(uint8_t* rgb, int W, int H, int cx, int cy, const ds_sprites3d::Sprite& sp) {
+    int x0 = cx - sp.w / 2;
+    int y0 = cy - sp.h / 2;
+    for (int y = 0; y < sp.h; ++y) {
+        int ty = y0 + y;
+        if (ty < 0 || ty >= H) continue;
+        const uint8_t* srow = sp.idx + y * sp.w;
+        uint8_t* drow = rgb + ty * W * 3;
+        for (int x = 0; x < sp.w; ++x) {
+            uint8_t idx = srow[x];
+            if (!idx) continue;
+            int tx = x0 + x;
+            if (tx < 0 || tx >= W) continue;
+            const uint8_t* p = sp.pal + idx * 3;
+            drow[tx * 3 + 0] = p[0];
+            drow[tx * 3 + 1] = p[1];
+            drow[tx * 3 + 2] = p[2];
+        }
+    }
+}
+
+static void drawMetricTile3d(uint8_t* rgb, int W, int H, int x, int y, int w, int h,
+                             const char* label, const char* val,
+                             uint8_t vr, uint8_t vg, uint8_t vb) {
+    drawBox(rgb, W, H, x, y, w, h, 12, 16, 23, 56, 70, 92);
+    fillRect(rgb, W, H, x + 1, y + 6, 3, h - 12, vr, vg, vb);
+    ds_font::drawSmoothText(rgb, W, H, x + 14, y + 12, label, 13, 150, 168, 192);
+    ds_font::drawSmoothText(rgb, W, H, x + 14, y + 40, val, 28, vr, vg, vb);
+}
 
 static void blitBilinear(uint8_t* dst, int dstW, int dstH, int dx, int dy, int dw, int dh,
                          const uint8_t* src, int srcW, int srcH) {
@@ -1796,15 +1839,13 @@ static unsigned renderFullscreenCockpitPng(const FullscreenMeta& m, uint8_t* out
     fillRect(rgb, W, H, 320, 0, 320, 3, 24, 62, 168);
     fillRect(rgb, W, H, 640, 0, 320, 3, 224, 34, 46);
 
-    /* Slim top tab bar (9 pages, y=6..30) */
-    static const char* kTabsEn[9] = {"X-RAY", "GAUGES", "FUEL", "DPF", "0-100", "INJ", "BATT", "M-GRID", "TRACE"};
-    static const char* kTabsEt[9] = {"RONTG", "KELLAD", "KUTUS", "DPF", "0-100", "PIHUST", "AKU", "M-GRID", "GRAAFIK"};
+    /* Slim top tab bar (10 pages, y=6..30) */
+    static const char* kTabsEn[10] = {"X-RAY", "GAUGES", "FUEL", "ENGINE", "0-100", "INJ", "BATT", "ZF 8HP", "M-GRID", "TRACE"};
+    static const char* kTabsEt[10] = {"RONTG", "KELLAD", "KUTUS", "MOOTOR", "0-100", "PIHUST", "AKU", "ZF 8HP", "M-GRID", "GRAAFIK"};
     int tx = 8;
-    for (int i = 0; i < 9; ++i) {
+    for (int i = 0; i < 10; ++i) {
         const char* lbl = et ? kTabsEt[i] : kTabsEn[i];
-        if (m.family != 1 && i == 3) lbl = et ? "MOOTOR" : "ENGINE";
-        if (m.family != 1 && i == 5) lbl = et ? "SIL" : "CYL";
-        int tw = 68;
+        int tw = 61;
         bool act = (i == m.fsPage);
         if (act) {
             drawBox(rgb, W, H, tx, 6, tw, 24, 175, 62, 12, 255, 138, 44);
@@ -1813,7 +1854,7 @@ static unsigned renderFullscreenCockpitPng(const FullscreenMeta& m, uint8_t* out
             drawBox(rgb, W, H, tx, 6, tw, 24, 20, 25, 34, 52, 64, 82);
             ds_font::drawSmoothCentered(rgb, W, H, tx + tw / 2, 11, lbl, 11, 155, 170, 190);
         }
-        tx += tw + 4;
+        tx += tw + 3;
     }
 
     /* Top-right Live Speed + Gear + Poll Rate pill */
@@ -1830,9 +1871,154 @@ static unsigned renderFullscreenCockpitPng(const FullscreenMeta& m, uint8_t* out
             turboOn ? 74 : 64, turboOn ? 225 : 80, turboOn ? 130 : 102);
     ds_font::drawSmoothCentered(rgb, W, H, 893, 11, buf, 12, turboOn ? 135 : 185, turboOn ? 255 : 200, turboOn ? 175 : 220);
 
-    /* Full-Width Main Stage (944 x 342) — fills the ENTIRE screen without any side panels! */
-    drawBox(rgb, W, H, 6, 35, 948, 346, 10, 13, 19, 54, 68, 88);
-    blitBilinear(rgb, W, H, 8, 37, 944, 342, g_lastCardRgb, g_lastCardW, g_lastCardH);
+    /* Full-Width Main Stage (944 x 342) */
+    drawBox(rgb, W, H, 6, 35, 948, 346, 5, 7, 10, 54, 68, 88);
+
+    if (m.fsPage == 3) {
+        /* 3D STUDIO ENGINE VIEW */
+        fillRect(rgb, W, H, 8, 37, 944, 342, 4, 5, 8);
+        blitSprite3d(rgb, W, H, 480, 172, ds_sprites3d::kEngine);
+        if (m.oilC > -40.0) snprintf(buf, sizeof(buf), "%.0f C  %s", m.oilC, et ? "OLI" : "OIL");
+        else snprintf(buf, sizeof(buf), "-- C  %s", et ? "OLI" : "OIL");
+        ds_font::drawSmoothCentered(rgb, W, H, 480, 290, buf, 28, 245, 248, 255);
+        if (m.family == 1 && m.regenActive) {
+            drawBox(rgb, W, H, 370, 330, 220, 30, 165, 58, 12, 255, 145, 48);
+            ds_font::drawSmoothCentered(rgb, W, H, 480, 338, et ? "DPF REGEN AKTIIVNE!" : "DPF REGEN ACTIVE!", 14, 255, 255, 255);
+        }
+        snprintf(buf, sizeof(buf), "%.0f C", m.coolantC);
+        drawMetricTile3d(rgb, W, H, 22, 56, 258, 92, et ? "JAHUTUSVEDELIK" : "COOLANT TEMP", buf, 72, 198, 255);
+        snprintf(buf, sizeof(buf), "%.0f C", m.iatC);
+        drawMetricTile3d(rgb, W, H, 22, 160, 258, 92, et ? "SISSELASKE TEMP" : "INTAKE AIR TEMP", buf, 165, 215, 255);
+        snprintf(buf, sizeof(buf), "%.0f rpm", m.rpm);
+        drawMetricTile3d(rgb, W, H, 22, 264, 258, 92, et ? "MOOTORI POORDED" : "ENGINE RPM", buf, 242, 246, 255);
+
+        snprintf(buf, sizeof(buf), "%.2f bar", m.boostBar);
+        drawMetricTile3d(rgb, W, H, 680, 56, 258, 92, et ? "TURBO ROHK" : "BOOST PRESSURE", buf, 255, 152, 58);
+        snprintf(buf, sizeof(buf), "%.0f bar", m.railBar);
+        drawMetricTile3d(rgb, W, H, 680, 160, 258, 92, et ? "KUTUSELATI ROHK" : "RAIL PRESSURE", buf, 110, 232, 162);
+        if (m.family == 1) {
+            snprintf(buf, sizeof(buf), "%.1f g | %.0f C", m.sootG, m.dpfTempC);
+            drawMetricTile3d(rgb, W, H, 680, 264, 258, 92, et ? "DPF TAHM / TEMP" : "DPF SOOT / TEMP", buf,
+                             m.sootG > 30.0 ? 255 : 245, m.sootG > 30.0 ? 96 : 210, m.sootG > 30.0 ? 78 : 96);
+        } else {
+            snprintf(buf, sizeof(buf), "%.0f km", m.rangeKm);
+            drawMetricTile3d(rgb, W, H, 680, 264, 258, 92, et ? "SOIDUULATUS" : "RANGE", buf, 195, 212, 235);
+        }
+    } else if (m.fsPage == 5) {
+        /* 3D STUDIO COMMON-RAIL INJECTORS VIEW */
+        fillRect(rgb, W, H, 8, 37, 944, 342, 4, 5, 8);
+        blitSprite3d(rgb, W, H, 480, 146, ds_sprites3d::kInjector);
+        int nc = m.cylCount >= 4 && m.cylCount <= 8 ? m.cylCount : 4;
+        int bw = nc <= 4 ? 76 : (nc <= 6 ? 56 : 44);
+        int gap = nc <= 4 ? 10 : 6;
+        int totalW = nc * bw + (nc - 1) * gap;
+        int bx0 = 480 - totalW / 2;
+        for (int i = 0; i < nc; ++i) {
+            double v = m.inj[i];
+            double av = v < 0 ? -v : v;
+            uint8_t br = av > 3.0 ? 225 : av > 1.5 ? 235 : 58;
+            uint8_t bg = av > 3.0 ? 64  : av > 1.5 ? 175 : 215;
+            uint8_t bb = av > 3.0 ? 64  : av > 1.5 ? 42  : 112;
+            int bx = bx0 + i * (bw + gap);
+            drawBox(rgb, W, H, bx, 252, bw, 68, 12, 18, 24, br, bg, bb);
+            snprintf(buf, sizeof(buf), "%s %d", et ? "SIL" : "CYL", i + 1);
+            ds_font::drawSmoothCentered(rgb, W, H, bx + bw / 2, 260, buf, 12, 185, 200, 220);
+            snprintf(buf, sizeof(buf), "%+.2f", v);
+            ds_font::drawSmoothCentered(rgb, W, H, bx + bw / 2, 284, buf, nc <= 4 ? 18 : 14, br, bg, bb);
+        }
+        ds_font::drawSmoothCentered(rgb, W, H, 480, 336, et ? "PIHUSTITE KORREKTSIOON (mg/hub)" : "INJECTOR CORRECTION (mg/hub)", 12, 130, 148, 172);
+
+        snprintf(buf, sizeof(buf), "%.0f bar", m.railBar);
+        drawMetricTile3d(rgb, W, H, 22, 56, 236, 92, et ? "KUTUSELATI ROHK" : "RAIL PRESSURE", buf, 72, 198, 255);
+        snprintf(buf, sizeof(buf), "%.1f L/100", m.liveL100);
+        drawMetricTile3d(rgb, W, H, 22, 160, 236, 92, et ? "HETKEKULU" : "INSTANT FUEL", buf, 245, 248, 255);
+        snprintf(buf, sizeof(buf), "%.0f C", m.coolantC);
+        drawMetricTile3d(rgb, W, H, 22, 264, 236, 92, et ? "JAHUTUSVEDELIK" : "COOLANT TEMP", buf, 150, 210, 255);
+
+        snprintf(buf, sizeof(buf), "%.0f C", m.oilC);
+        drawMetricTile3d(rgb, W, H, 702, 56, 236, 92, et ? "MOOTORIOLI" : "ENGINE OIL", buf, 255, 168, 66);
+        snprintf(buf, sizeof(buf), "%.1f L/100", m.avgL100);
+        drawMetricTile3d(rgb, W, H, 702, 160, 236, 92, et ? "KESKMINE KULU" : "AVG FUEL", buf, 110, 232, 162);
+        snprintf(buf, sizeof(buf), "%.0f rpm", m.rpm);
+        drawMetricTile3d(rgb, W, H, 702, 264, 236, 92, et ? "POORDED" : "ENGINE RPM", buf, 242, 246, 255);
+    } else if (m.fsPage == 6) {
+        /* 3D STUDIO BATTERY / IBS VIEW */
+        fillRect(rgb, W, H, 8, 37, 944, 342, 4, 5, 8);
+        blitSprite3d(rgb, W, H, 480, 164, ds_sprites3d::kBattery);
+        snprintf(buf, sizeof(buf), "%.0f %%  SoC", m.socPct);
+        ds_font::drawSmoothCentered(rgb, W, H, 480, 276, buf, 30, 82, 204, 255);
+        /* Dynamic SoC charge bar below */
+        drawBox(rgb, W, H, 370, 322, 220, 20, 14, 20, 30, 56, 80, 110);
+        int fillW = (int)(m.socPct * 2.16);
+        if (fillW < 0) fillW = 0; if (fillW > 216) fillW = 216;
+        uint8_t sr = m.socPct < 45.0 ? 235 : m.socPct < 65.0 ? 245 : 42;
+        uint8_t sg = m.socPct < 45.0 ? 72  : m.socPct < 65.0 ? 185 : 178;
+        uint8_t sb = m.socPct < 45.0 ? 64  : m.socPct < 65.0 ? 52  : 255;
+        if (fillW > 0) fillRect(rgb, W, H, 372, 324, fillW, 16, sr, sg, sb);
+
+        snprintf(buf, sizeof(buf), "%.2f V", m.battV);
+        drawMetricTile3d(rgb, W, H, 22, 56, 258, 92, et ? "AKUPINGE (IBS)" : "BATTERY VOLTAGE", buf, 72, 198, 255);
+        snprintf(buf, sizeof(buf), "%.0f C", m.battTempC);
+        drawMetricTile3d(rgb, W, H, 22, 160, 258, 92, et ? "AKU TEMPERATUUR" : "BATTERY TEMP", buf, 165, 215, 255);
+        snprintf(buf, sizeof(buf), "%+.1f A", m.battCurrentA);
+        drawMetricTile3d(rgb, W, H, 22, 264, 258, 92, et ? "IBS VOOL" : "IBS CURRENT", buf,
+                         m.battCurrentA >= 0.0 ? 82 : 255, m.battCurrentA >= 0.0 ? 232 : 158, m.battCurrentA >= 0.0 ? 142 : 68);
+
+        const char* chg = m.battCurrentA > 1.0 ? (et ? "LAEB" : "CHARGING")
+                        : m.battCurrentA < -1.0 ? (et ? "TUHJENEB" : "DISCHARGE")
+                        : (et ? "PUHKEOLEK" : "IDLE");
+        drawMetricTile3d(rgb, W, H, 680, 56, 258, 92, et ? "LAADIMISOLEK" : "CHARGE STATE", chg,
+                         m.battCurrentA > 1.0 ? 82 : 242, m.battCurrentA > 1.0 ? 232 : 246, m.battCurrentA > 1.0 ? 142 : 255);
+        snprintf(buf, sizeof(buf), "%.1f C", m.extC);
+        drawMetricTile3d(rgb, W, H, 680, 160, 258, 92, et ? "VALISTEMPERATUUR" : "OUTSIDE TEMP", buf, 195, 212, 235);
+        snprintf(buf, sizeof(buf), "%.0f rpm", m.rpm);
+        drawMetricTile3d(rgb, W, H, 680, 264, 258, 92, et ? "GENERAATOR / RPM" : "ENGINE RPM", buf, 242, 246, 255);
+    } else if (m.fsPage == 7) {
+        /* 3D STUDIO ZF 8HP GEARBOX VIEW (Clutches A..E Fill Pressures & Rapid Fill Times!) */
+        fillRect(rgb, W, H, 8, 37, 944, 342, 4, 5, 8);
+        blitSprite3d(rgb, W, H, 480, 174, ds_sprites3d::kGearbox);
+        if (m.egsOilC > -40.0) snprintf(buf, sizeof(buf), "%.0f C  %s", m.egsOilC, et ? "KASTI OLI" : "ATF OIL");
+        else snprintf(buf, sizeof(buf), "-- C  %s", et ? "KASTI OLI" : "ATF OIL");
+        ds_font::drawSmoothCentered(rgb, W, H, 480, 286, buf, 26, 245, 248, 255);
+        if (!m.hasEgs) {
+            ds_font::drawSmoothCentered(rgb, W, H, 480, 330, et ? "Loen ZF 8HP sidureid (EGS 0x18)..." : "Reading ZF 8HP clutches (EGS 0x18)...", 13, 155, 175, 200);
+        } else {
+            snprintf(buf, sizeof(buf), "%s: %s", et ? "KAIK" : "GEAR", m.egsGear[0] ? m.egsGear : "--");
+            ds_font::drawSmoothCentered(rgb, W, H, 480, 326, buf, 16, 82, 204, 255);
+        }
+
+        drawBox(rgb, W, H, 20, 56, 286, 298, 12, 16, 23, 56, 70, 92);
+        ds_font::drawSmoothText(rgb, W, H, 34, 68, et ? "TAITEROHUD (mbar)" : "FILL PRESSURES (mbar)", 15, 195, 212, 235);
+        fillRect(rgb, W, H, 32, 92, 262, 1, 44, 58, 78);
+
+        drawBox(rgb, W, H, 654, 56, 286, 298, 12, 16, 23, 56, 70, 92);
+        ds_font::drawSmoothText(rgb, W, H, 668, 68, et ? "KIIRTAITEAJAD (ms)" : "RAPID FILL TIMES (ms)", 15, 195, 212, 235);
+        fillRect(rgb, W, H, 666, 92, 262, 1, 44, 58, 78);
+
+        static const char kC[5] = {'A', 'B', 'C', 'D', 'E'};
+        for (int i = 0; i < 5; ++i) {
+            int ry = 108 + i * 48;
+            int pv = m.mbar[i], tv = m.ms[i];
+            int ap = pv < 0 ? -pv : pv, at = tv < 0 ? -tv : tv;
+            uint8_t pr = ap > 400 ? 245 : ap > 250 ? 250 : 240;
+            uint8_t pg = ap > 400 ? 78  : ap > 250 ? 190 : 246;
+            uint8_t pb = ap > 400 ? 72  : ap > 250 ? 58  : 255;
+            uint8_t tr = at > 45  ? 245 : at > 30  ? 250 : 240;
+            uint8_t tg = at > 45  ? 78  : at > 30  ? 190 : 246;
+            uint8_t tb = at > 45  ? 72  : at > 30  ? 58  : 255;
+            snprintf(buf, sizeof(buf), "%s %c", et ? "Sidur" : "Clutch", kC[i]);
+            ds_font::drawSmoothText(rgb, W, H, 36, ry + 4, buf, 18, 160, 178, 202);
+            if (m.hasEgs) snprintf(buf, sizeof(buf), "%+d mbar", pv); else snprintf(buf, sizeof(buf), "-- mbar");
+            ds_font::drawSmoothText(rgb, W, H, 148, ry + 2, buf, 22, pr, pg, pb);
+
+            snprintf(buf, sizeof(buf), "%s %c", et ? "Sidur" : "Clutch", kC[i]);
+            ds_font::drawSmoothText(rgb, W, H, 670, ry + 4, buf, 18, 160, 178, 202);
+            if (m.hasEgs) snprintf(buf, sizeof(buf), "%+d ms", tv); else snprintf(buf, sizeof(buf), "-- ms");
+            ds_font::drawSmoothText(rgb, W, H, 792, ry + 2, buf, 22, tr, tg, tb);
+        }
+    } else {
+        blitBilinear(rgb, W, H, 8, 37, 944, 342, g_lastCardRgb, g_lastCardW, g_lastCardH);
+    }
 
     return encodeIndexedPng(rgb, W, H, outPng);
 }

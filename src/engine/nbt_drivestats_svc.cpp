@@ -666,11 +666,11 @@ static bool svcExecAction(int sock, const char* act, ds_service::Snapshot& st) {
     // CBS Reset on KOMBI (0x60): 2E 10 01 <id> 00 64 1F 80 00 0F FF 0F 3F FF 00
     unsigned char cbsId = 0;
     const char* cbsName = NULL;
-    if (strcmp(act, "cbs_oil") == 0)        { cbsId = 0x01; cbsName = "Engine Oil"; }
-    else if (strcmp(act, "cbs_front") == 0) { cbsId = 0x02; cbsName = "Front Brakes"; }
-    else if (strcmp(act, "cbs_rear") == 0)  { cbsId = 0x06; cbsName = "Rear Brakes"; }
-    else if (strcmp(act, "cbs_fluid") == 0) { cbsId = 0x03; cbsName = "Brake Fluid"; }
-    else if (strcmp(act, "cbs_check") == 0) { cbsId = 0x11; cbsName = "Vehicle Check"; }
+    if (strcmp(act, "cbs_oil") == 0)                                     { cbsId = 0x01; cbsName = "Engine Oil"; }
+    else if (strcmp(act, "cbs_front") == 0 || strcmp(act, "cbs_fbrake") == 0) { cbsId = 0x02; cbsName = "Front Brakes"; }
+    else if (strcmp(act, "cbs_rear") == 0  || strcmp(act, "cbs_rbrake") == 0) { cbsId = 0x06; cbsName = "Rear Brakes"; }
+    else if (strcmp(act, "cbs_fluid") == 0)                              { cbsId = 0x03; cbsName = "Brake Fluid"; }
+    else if (strcmp(act, "cbs_check") == 0)                              { cbsId = 0x11; cbsName = "Vehicle Check"; }
     if (cbsId) {
         (void)svcTxRx(sock, ds_service::kEcuKombi, ext, 2, resp, sizeof(resp), 600);
         unsigned char cbsCmd[15] = {0x2E, 0x10, 0x01, cbsId, 0x00, 0x64, 0x1F, 0x80, 0x00, 0x0F, 0xFF, 0x0F, 0x3F, 0xFF, 0x00};
@@ -681,6 +681,44 @@ static bool svcExecAction(int sock, const char* act, ds_service::Snapshot& st) {
         }
         if (r >= 3 && resp[0] == 0x7F) { snprintf(st.lastMsg, sizeof(st.lastMsg), "CBS %s: %s", cbsName, ds_service::nrcText(resp[2])); return false; }
         snprintf(st.lastMsg, sizeof(st.lastMsg), "No response from KOMBI (0x60)");
+        return false;
+    }
+
+    // FRM3 (0x72) Headlight TMS Module Initialization (pre-LCI F10/F11/F01/F07/F25, frm3.prg):
+    //   LED teach-in (2F FD B0) + LWR vertical ref run (2F FD 83 03) + AHL swivel ref run (2F FD 84 03 00)
+    if (strcmp(act, "frm_tms_l") == 0 || strcmp(act, "frm_tms_r") == 0) {
+        const unsigned char side = (act[8] == 'r') ? 0x02 : 0x01;
+        const char* sName = (side == 0x02) ? "Right" : "Left";
+        (void)svcTxRx(sock, ds_service::kEcuFrm, ext, 2, resp, sizeof(resp), 600);
+        unsigned char ledInit[10] = {0x31, 0x01, 0x10, 0x09, side, 0x00, 0x03, 0x2F, 0xFD, 0xB0};
+        int r1 = svcTxRx(sock, ds_service::kEcuFrm, ledInit, 10, resp, sizeof(resp), 2000);
+        if (r1 >= 3 && resp[0] == 0x7F) {
+            snprintf(st.lastMsg, sizeof(st.lastMsg), "FRM3 TMS %s init: %s", sName, ds_service::nrcText(resp[2]));
+            return false;
+        }
+        if (r1 < 3 || resp[0] != 0x71) {
+            snprintf(st.lastMsg, sizeof(st.lastMsg), "FRM3 (0x72) did not respond (pre-LCI FRM3 only)");
+            return false;
+        }
+        unsigned char lwrRef[11] = {0x31, 0x01, 0x10, 0x09, side, 0x00, 0x04, 0x2F, 0xFD, 0x83, 0x03};
+        (void)svcTxRx(sock, ds_service::kEcuFrm, lwrRef, 11, resp, sizeof(resp), 2000);
+        unsigned char ahlRef[12] = {0x31, 0x01, 0x10, 0x09, side, 0x00, 0x05, 0x2F, 0xFD, 0x84, 0x03, 0x00};
+        (void)svcTxRx(sock, ds_service::kEcuFrm, ahlRef, 12, resp, sizeof(resp), 2000);
+        snprintf(st.lastMsg, sizeof(st.lastMsg), "FRM3 TMS %s initialized (LED teach-in + LWR/AHL ref run)!", sName);
+        return true;
+    }
+
+    if (strcmp(act, "frm_tms_reset") == 0) {
+        (void)svcTxRx(sock, ds_service::kEcuFrm, ext, 2, resp, sizeof(resp), 600);
+        unsigned char rstL[9] = {0x31, 0x01, 0x10, 0x09, 0x01, 0x00, 0x02, 0x11, 0x03};
+        unsigned char rstR[9] = {0x31, 0x01, 0x10, 0x09, 0x02, 0x00, 0x02, 0x11, 0x03};
+        int r1 = svcTxRx(sock, ds_service::kEcuFrm, rstL, 9, resp, sizeof(resp), 1200);
+        int r2 = svcTxRx(sock, ds_service::kEcuFrm, rstR, 9, resp, sizeof(resp), 1200);
+        if ((r1 >= 3 && resp[0] == 0x71) || (r2 >= 3 && resp[0] == 0x71)) {
+            snprintf(st.lastMsg, sizeof(st.lastMsg), "FRM3 Headlight TMS Reset (L+R) sent!");
+            return true;
+        }
+        snprintf(st.lastMsg, sizeof(st.lastMsg), "FRM3 TMS Reset: FRM3 (0x72) did not respond");
         return false;
     }
 

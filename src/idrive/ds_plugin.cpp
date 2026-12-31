@@ -836,24 +836,42 @@ static bool sendPageImage(int slot, bool force) {
     return true;
 }
 
+static ds_service::Snapshot g_svcSnap;
+static bool g_svcSnapLoaded = false;
+static int g_svcArmRow = -1;
+static long long g_svcArmAt = 0;
+static long long g_svcPendingId = 0;
+static char g_svcNotice[160] = "";
+static char g_svcShownHdr[160] = "";
+static unsigned g_svcShownHash = 0;
+
 static int fsPageToSlot(int fsPage) {
-    static const int kMap[9] = {7, 3, 0, 1, 2, 4, 5, 8, 9};
-    if (fsPage < 0 || fsPage >= 9) return 7;
+    /* 0=X-Ray, 1=Gauges, 2=Fuel, 3=Engine3D, 4=0-100, 5=Inj3D, 6=Batt3D, 7=ZF8HP3D, 8=M-Grid, 9=Trace */
+    static const int kMap[10] = {7, 3, 0, 1, 2, 4, 5, 7, 8, 9};
+    if (fsPage < 0 || fsPage >= 10) return 7;
     return kMap[fsPage];
 }
 
 static bool sendFullscreenImage(bool force) {
     if (!g_app) return false;
+    if (g_fsPage == 7) {
+        if (ds_service::readSnapshot(g_svcSnap)) g_svcSnapLoaded = true;
+        if ((!g_svcSnapLoaded || !g_svcSnap.hasEgs) && !g_svcPendingId) {
+            const long long id = nowMs();
+            if (ds_service::publishReq(id, "refresh")) g_svcPendingId = id;
+        }
+    }
     int innerSlot = fsPageToSlot(g_fsPage);
     char key[256];
     unsigned hash = 2166136261u;
     const char* parts[]={g_rawEng,g_rawBars,g_rawPerf,g_rawBatt,g_rawInj,g_rawSport,
                         g_rawProfile,g_rawEgs};
     for (unsigned i=0;i<sizeof(parts)/sizeof(parts[0]);++i) hash=fnvStr(fnvStr(hash,parts[i]),"|");
-    snprintf(key, sizeof(key), "FS:%d:%d:%d:%.0f:%.0f:%u:%d:%d:%d,%d,%d",
+    snprintf(key, sizeof(key), "FS:%d:%d:%d:%.0f:%.0f:%u:%d:%d:%d,%d,%d:%d:%lld",
              g_fsPage, g_langEt ? 1 : 0, g_pollMs, g_cds.speed, g_cds.range, hash, (int)g_interval10,
              innerSlot == 9 ? g_traceTick : innerSlot == 1 ? g_curEd.regenNotice*10 + g_curEd.regenState : 0,
-             g_xdrive.supported,g_xdrive.nm,g_xdrive.pct);
+             g_xdrive.supported,g_xdrive.nm,g_xdrive.pct,
+             g_svcSnapLoaded && g_svcSnap.hasEgs ? 1 : 0, g_svcSnap.lastId);
     if (!force && g_lastRenderedSlot == 95 && strcmp(key, g_lastRenderedKey) == 0) return false;
 
     /* Cache just the RGB card. Encode only the final fullscreen image. */
@@ -905,9 +923,20 @@ static bool sendFullscreenImage(bool force) {
     fm.regenActive = g_curEd.regenActive;
     fm.socPct = g_curBd.socPct;
     fm.battV = g_curBd.voltageV;
+    fm.battCurrentA = g_curBd.currentA;
+    fm.battTempC = g_curBd.tempC;
     fm.liveL100 = g_curSd.liveL100;
+    fm.avgL100 = g_cds.avg1;
     fm.rangeKm = g_cds.range;
     fm.maxG = g_curSd.maxG;
+    fm.rpm = g_curEd.rpm;
+    fm.iatC = g_curEd.iatC;
+    fm.extC = g_cds.ext;
+    fm.cylCount = g_curId.cylCount;
+    for (int i = 0; i < 8; ++i) fm.inj[i] = g_curId.corr[i];
+    fm.hasEgs = (g_svcSnapLoaded && g_svcSnap.hasEgs) ? 1 : 0;
+    for (int i = 0; i < 5; ++i) { fm.mbar[i] = g_svcSnap.mbar[i]; fm.ms[i] = g_svcSnap.ms[i]; }
+    fm.valid = g_curEd.valid | g_curBd.valid;
     fm.udsOk = g_curEd.udsOk;
     fm.battOk = g_curBd.udsOk;
     snprintf(fm.egsGear, sizeof(fm.egsGear), "%s", g_curEd.egsGear);
@@ -1056,15 +1085,6 @@ static void refreshFaultLists(bool force) {
     }
 }
 
-static ds_service::Snapshot g_svcSnap;
-static bool g_svcSnapLoaded = false;
-static int g_svcArmRow = -1;
-static long long g_svcArmAt = 0;
-static long long g_svcPendingId = 0;
-static char g_svcNotice[160] = "";
-static char g_svcShownHdr[160] = "";
-static unsigned g_svcShownHash = 0;
-
 static const char* svcRowAction(int row) {
     switch (row) {
     case 0:  return "refresh";
@@ -1076,6 +1096,9 @@ static const char* svcRowAction(int row) {
     case 11: return "cbs_rbrake";
     case 12: return "cbs_fluid";
     case 13: return "cbs_check";
+    case 14: return "frm_tms_l";
+    case 15: return "frm_tms_r";
+    case 16: return "frm_tms_reset";
     default: return NULL;
     }
 }
@@ -1125,7 +1148,7 @@ static void refreshServicePage(bool force) {
         snprintf(g_svcShownHdr, sizeof(g_svcShownHdr), "%s", hdr);
     }
 
-    char rows[14][96];
+    char rows[17][96];
     snprintf(rows[0], sizeof(rows[0]), "%s",
              g_langEt ? "[>] Varskenda ZF 8HP & EMF olekut"
                       : "[>] Refresh ZF 8HP & EMF Status");
@@ -1173,12 +1196,21 @@ static void refreshServicePage(bool force) {
     snprintf(rows[13], sizeof(rows[0]), "%s%s",
              g_svcArmRow == 13 ? "[CONFIRM] " : "[!] ",
              g_langEt ? "CBS Nullimine: Soiduki kontroll" : "CBS Reset: Vehicle Check");
+    snprintf(rows[14], sizeof(rows[0]), "%s%s",
+             g_svcArmRow == 14 ? "[CONFIRM] " : "[!] ",
+             g_langEt ? "FRM3 Esitule TMS Inits. (Vasak)" : "FRM3 Headlight TMS Init (Left)");
+    snprintf(rows[15], sizeof(rows[0]), "%s%s",
+             g_svcArmRow == 15 ? "[CONFIRM] " : "[!] ",
+             g_langEt ? "FRM3 Esitule TMS Inits. (Parem)" : "FRM3 Headlight TMS Init (Right)");
+    snprintf(rows[16], sizeof(rows[0]), "%s%s",
+             g_svcArmRow == 16 ? "[CONFIRM] " : "[!] ",
+             g_langEt ? "FRM3 Esitule TMS Reset (V+P)" : "FRM3 Headlight TMS Reset (L+R)");
 
     unsigned h = 2166136261u ^ (g_langEt ? 1u : 0u);
-    for (int i = 0; i < 14; ++i) h = fnvStr(h, rows[i]);
+    for (int i = 0; i < 17; ++i) h = fnvStr(h, rows[i]);
     if (force || h != g_svcShownHash) {
         bmw::Map<unsigned, bmw::Variant>* m = new bmw::Map<unsigned, bmw::Variant>[1];
-        for (unsigned r = 0; r < 14u; ++r) m[0][r].obj = new TextCell(rows[r]);
+        for (unsigned r = 0; r < 17u; ++r) m[0][r].obj = new TextCell(rows[r]);
         bmw::DataTableBase t(m, 1u);
         g_app->updateModel(884u, t);
         g_svcShownHash = h;
@@ -1417,7 +1449,7 @@ static bool onOpenFsTab(void*, const bmw::Parcel&) {
 
 static bool onFsNext(void*, const bmw::Parcel&) {
     g_regen.cancel();
-    g_fsPage = (g_fsPage + 1) % 9;
+    g_fsPage = (g_fsPage + 1) % 10;
     updateDpfFocus(nowMs());
     refreshRegen(false);
     sendFullscreenImage(true);
@@ -1426,7 +1458,7 @@ static bool onFsNext(void*, const bmw::Parcel&) {
 
 static bool onFsPrev(void*, const bmw::Parcel&) {
     g_regen.cancel();
-    g_fsPage = (g_fsPage + 8) % 9;
+    g_fsPage = (g_fsPage + 9) % 10;
     updateDpfFocus(nowMs());
     refreshRegen(false);
     sendFullscreenImage(true);

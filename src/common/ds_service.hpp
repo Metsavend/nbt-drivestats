@@ -33,6 +33,7 @@ static const unsigned char kEcuDde   = 0x12;
 static const unsigned char kEcuEgs   = 0x18;
 static const unsigned char kEcuEmf   = 0x2A;
 static const unsigned char kEcuKombi = 0x60;
+static const unsigned char kEcuFrm   = 0x72;
 
 struct Snapshot {
     bool hasEgs;
