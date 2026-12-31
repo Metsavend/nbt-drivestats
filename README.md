@@ -5,68 +5,85 @@
 
 > **Website, Guides & BMW NBT Manager (Android APK):** **[https://nbt.metsavend.ee](https://nbt.metsavend.ee)**
 
+![NBT-DriveStats v0.7.0 — 6x 3D Widescreen Studio Views & Official BMW ISTA Service](docs/drivestats-3d-showcase.jpg)
+
 ![NBT-DriveStats Live on BMW F11 NBT](docs/drivestats-showcase.jpg)
 
-Standalone **BMW NBT (iDrive 4, QNX 6.5.0 x86)** native iDrive app under **Vehicle information** providing live telemetry, BMW Car X-Ray with **xDrive torque**, **50 auto-detected BMW F-Series ECU profiles**, Fuel History, Engine & DPF monitoring + regeneration request, 200 ms Boost Gauges / M-Grid / Trace, Performance Timer, Injectors, Battery & IBS, and **26-ECU Fault Diagnostics** with a 197,884-record BMW DTC dictionary.
+Standalone **BMW NBT (iDrive 4, QNX 6.5.0 x86)** native iDrive app under **Vehicle information** providing **6× native 3D Widescreen Studio views**, a **Complete Official BMW ISTA Service Suite** (ZF 8HP Clutches, EMF Parking Brake, Battery Registration, CBS Resets, Diesel Fuel Bleed, EHC Air Suspension, FRM3/FEM Headlight & Window Init, Sunroof, IHKA Flaps, Steering Angle), **BMW Car X-Ray with live xDrive torque**, **50 auto-detected BMW F-Series ECU profiles**, Fuel History, 200 ms Boost Gauges / M-Grid / Trace, Performance Timer, and **30-ECU OBD-Free Fault Diagnostics** with a 197,884-record BMW DTC dictionary.
 
-> **100% OBD-Free Native MOST Diagnostics:** CarDataService (CDS) telemetry and multi-ECU UDS diagnostics run directly over the head unit's internal BMW MOST bus (`06/F0/050`) — no OBD dongle, ENET cable, PC, or external database required during driving.
+> **100% OBD-Free Native MOST Diagnostics:** CarDataService (CDS) telemetry, multi-ECU UDS diagnostics, and all BMW ISTA service routines run directly over the head unit's internal BMW MOST bus (`06/F0/050`) — no OBD dongle, ENET cable, PC, or phone required during driving.
 
 ---
 
-## Key Features (`v0.5.4` / R5.4)
+## Key Features (`v0.7.0` / R7)
 
-### 1. BMW Car X-Ray & Live xDrive (VTG) Torque
-- Full-screen vehicle X-Ray overview showing live coolant, engine oil, gearbox oil, boost, RPM / DPF soot, and battery telemetry.
-- **xDrive Transfer Case Tile (`0x19`):** Auto-detects the transfer case controller (`LMV_01`, `LMV_F45`, `LMV_G11`, `LMV_G70`, `LMV_U06`) when X-Ray opens and displays live front-axle torque in **Nm** and **`% OF REQ`** every `500 ms`. Automatically hidden on RWD cars or unrecognized controllers.
+### 1. 6× Native 3D Widescreen Studio Views (`960×385` ID4, 11 Tabs)
+- **Turbo 3D (`TURBO`)** — 3D Twin-Scroll Turbocharger + live Boost (`bar`), Peak Boost, Intake Air (`°C`), RPM, Rail Pressure (`bar`), Engine Oil (`°C`), and smooth Instant Fuel (`L/100`).
+- **Engine 3D (`ENGINE`)** — 3D metallic turbo engine + Oil `°C`, Coolant `°C`, **Fuel Temp (`0x4459`, `°C`)**, RPM, Boost (`bar`), Rail (`bar`), and **Oil Pressure (`0x4B5E`, `bar`, when sensor fitted)** or DPF Soot & Diff Pressure.
+- **DPF 3D (`DPF`)** — 3D stainless DPF canister + Soot (`g`), **DPF Differential Pressure (`0x44F8`, `hPa`)**, Ash (`g`), Exhaust Temp (`°C`), km since last regen, and live Regen status.
+- **Dynamic 4 / 6 / 8 Injectors 3D (`INJ`)** — brushed stainless Common-Rail + **exact 4, 6, or 8 3D piezo injectors** matching your engine's cylinder count directly above color-coded `CYL 1..N` (`mg/hub`) cards + **Current Injection Qty (`0x45D4`, `mg/hub`)**, Fuel Temp (`°C`), Rail, smooth Instant/Avg Fuel, and RPM.
+- **Battery / IBS 3D (`BATT`)** — 3D BMW AGM battery + live `SoC %` progress bar, IBS Voltage (`V`), Battery Temp (`°C`), IBS Current (`A`), Charge State, Outside Temp, and RPM.
+- **ZF 8HP Gearbox 3D (`ZF 8HP`)** — 3D ZF 8HP automatic transmission + ATF Oil (`°C`) & Gear + live **Clutch A–E Fill Pressures (`mbar`, `22 41 3A`)** and **Rapid Fill Times (`ms`, `22 41 40`)** with automatic health color-coding.
 
-| Controller | `F150` ID (`0x19`) | Torque DIDs | Display |
+---
+
+### 2. Complete Official BMW ISTA Service Suite (*Service & Gearbox (ISTA)*)
+All routines are verified byte-for-byte from BMW F-series SGBD (`.prg`) definitions and work **directly in iDrive** (no phone required) **and** wirelessly from **BMW NBT Manager v1.8.0+**:
+
+| Function | BMW ECU | UDS Routine / DID | Notes |
 |---|---|---|---|
-| `LMV_01` | `0F1480` | `4003`, `4002` | Actual front-axle Nm + `% OF REQ` |
-| `LMV_F45` | `0F2190` | `401D`, `DB31` (`401F`/`4020`) | Estimated Nm + `% OF REQ` |
-| `LMV_G11` | `0F2180` | `DB32` | Actual front-axle Nm + `% OF REQ` |
-| `LMV_G70` | `0F29E0` | `DB32` | Actual front-axle Nm + `% OF REQ` |
-| `LMV_U06` | `0F29D0` | `4022`, `4020` | Requested Nm (`REQUESTED`) |
+| **ZF 8HP Clutch Health** | `EGS (0x18)` | `22 41 3A` / `22 41 40` | Clutches A–E `mbar` & `ms` + `OK` / `WARN` / `WEAR` grading |
+| **Electric Parking Brake (EMF)** | `EMF (0x2A)` | `22 D8 0F`, `2E D8 0F`, `31 01 A8 03 02` | Workshop Mode **ON** (retract rear pads) & **OFF** (normal) |
+| **Battery Replacement Reg.** | `DDE/DME (0x12)` | `31 01 F0 30 00 10 00` | Official IBS battery swap registration + coded `Ah` & `SOH %` |
+| **CBS Service Interval Resets** | `KOMBI (0x60)` | `2E 10 01 <ID> ...` | Engine Oil, Front/Rear Brakes, Brake Fluid, Vehicle Check |
+| **Diesel Fuel System Bleed** | `DDE (0x12)` | `2F 60 FF` / `2F 60 D8` | EKP fuel pump bleed ON (80%) / OFF after fuel filter swap |
+| **Rear Air Suspension (EHC)** | `EHC (0x29)` | `22 DB 6D`, `22 DB 6B`, `31 01 AB 79` | Live RL/RR heights (`mm`), mode & Low-Tol mode (F11/F07/F15) |
+| **DPF Regen Blocker Check** | `DDE (0x12)` | `0x44C2` | Shows immediately if DPF regen is Free or Blocked by ECU |
+| **Pre-LCI Headlight TMS Init** | `FRM3 (0x72)` | `31 01 10 09 ... 2F FD B0/83/84` | Left/Right LED teach-in + LWR/AHL ref runs + TMS Reset |
+| **Power Window Initialization** | `FRM3 (0x72)` / `FEM (0x40)` | `31 01 A1 79` / `31 01 A1 7B` | Auto-detects FRM3 & FEM (All 4 / Front L+R / Rear L+R) |
+| **Sunroof / Panorama Init** | `FZD (0x56)` | `31 01 A1 7C B0/A1 02` | Official `SHD + ESH` teach-in |
+| **Climate Flaps Addressing** | `IHKA (0x78)` | `2F D9 81 03` | Fixes left/right mixed hot/cold air flap desync |
+| **Steering Angle Calibration** | `ICM (0x1C)` | `31 01 A0 8D 00 00` | Calibrates LWS offset to `0.0°` (wheels straight ahead) |
 
-### 2. Automatic BMW `F150` Powertrain Detection (50 Profiles / 91 Routes)
-- Automatically identifies engine (`0x12`, plus dual-ECU `0x13` where equipped) and transmission (`0x18`, ZF 8HP) via BMW `F150` diagnostic index — no manual engine selection or VIN storage required.
-- Covers **50 profiles across 91 combinations** (N47, N57, B47, B57, N20, N55, B48, B58, S55, N63, S63 & more).
+> **Hard Safety Interlocks:** Every write/service command enforces **0 km/h (vehicle stopped)** in both the iDrive UI and the background UDS engine, plus a **2-press confirmation (8 s)** in iDrive (and safety dialog in BMW NBT Manager). Requires **PARK (P), Ignition ON, Engine OFF**.
+
+---
+
+### 3. BMW Car X-Ray & Live xDrive (VTG) Torque
+- Full-screen vehicle X-Ray overview showing live coolant, engine oil, gearbox oil, boost, RPM / DPF soot, and battery telemetry.
+- **xDrive Transfer Case Tile (`0x19`):** Auto-detects the transfer case controller (`LMV_01`, `LMV_F45`, `LMV_G11`, `LMV_G70`, `LMV_U06`) and displays live front-axle torque in **Nm** and **`% OF REQ`** every `500 ms`. Automatically hidden on RWD cars.
+
+### 4. Automatic BMW `F150` Powertrain Detection (50 Profiles / 91 Routes)
+- Automatically identifies engine (`0x12`, plus dual-ECU `0x13`) and transmission (`0x18`, ZF 8HP) via BMW `F150` diagnostic index — covering N47, N57, B47, B57, N20, N55, B48, B58, S55, N63, S63 & more.
 - Full verified mappings: [docs/profiles/coverage.csv](docs/profiles/coverage.csv) and [docs/profiles/signals.csv](docs/profiles/signals.csv).
 
-### 3. Diesel DPF Monitor & Confirmed On-Road Regeneration Request
-- Dedicated fast diesel DPF view (`500 ms` differential pressure, `2 s` exhaust temperature, soot/ash mass, distance since last regen).
-- **5 Live DPF States:** `Inactive`, `Requested`, `Active`, `Blocked`, `Interrupted`.
-- **On-Road DPF Regeneration Request (7 diesel profiles / 22 diagnostic IDs: `D70BX7A0`, `D75BX7A0`, `D72N47A0`, `D73N57A0`, `D73N57E0`, `D83BX7C0`, `D94BX7A0`):**
-  - Strictly gated by safety interlocks: vehicle must be stationary, matched ECU identity, fresh readings, `>= 10 L` fuel, no active engine faults, no lockout/pending cycle, **1–8 s double-press confirmation**, and a `60 s` cooldown guard.
-  - Requests an on-road regeneration cycle for the next drive (the DDE decides when driving conditions permit; no stationary burn or fault/lock override).
+### 5. Diesel DPF Monitor, On-Road Regen Request & Smooth Fuel History
+- Dedicated fast diesel DPF view (`500 ms` differential pressure, `2 s` exhaust temperature, soot/ash mass, distance since last regen, 5 live DPF states) + safety-gated **On-Road DPF Regeneration Request**.
+- **Fuel History (ID6/ID7 M-Performance 15-bar graph):** `1 km` / `10 km` switching persisted across drives + smooth 1.2 s EMA-filtered Instant Fuel (`L/100`).
+- **200 ms Live Boost Polling** on Gauges, M-Grid, and Boost/Rail Trace + **0–60 / 0–100 / 80–120 Performance Sprint Timer**.
 
-### 4. Sport Gauges, 200 ms Boost Trace, Injectors, Battery & Fuel History
-- **200 ms Live Boost Polling** on Gauges, M-Grid, and Boost/Rail Trace (deduplicated timestamped samples).
-- **Fuel History (ID6/ID7 M-Performance 15-bar graph):** Instant `1 km` / `10 km` switching recorded simultaneously in the background and persisted across drives.
-- **Injectors & Cylinder Roughness:** Supports 3, 4, 6, 8, and 12 cylinder layouts (including DDE7 `F303` smooth-running corrections on N47/N57).
-- **Battery & IBS:** Live voltage, current, state of charge (`SoC`), temperature, capacity, and health estimate where supported.
-- **Performance Sprint Timer & Warm-Up Thermal History.**
-
-### 5. 26-ECU OBD-Free Fault Scanner & 197,884-Record BMW DTC Dictionary
-- Scans 26 BMW F-Series ECUs natively over MOST with an embedded binary fault dictionary ([data/bmw-dtc.bin](data/bmw-dtc.bin)): **614 exact controller routes**, **122 address fallbacks**, and **197,884 records** (`Exact` / `Täpne` indicator for exact module matches).
+### 6. 30-ECU OBD-Free Fault Scanner & 197,884-Record BMW DTC Dictionary
+- Scans BMW F-Series ECUs natively over MOST with an embedded binary fault dictionary ([data/bmw-dtc.bin](data/bmw-dtc.bin)): **614 exact controller routes**, **122 address fallbacks**, and **197,884 records** (`Exact` / `Täpne` indicator).
 - Paginated in-car fault list and dedicated **Clear All Faults** button backed by a safe volatile RAM mailbox.
 
-### 6. Regional Speed-Lock Bypass
+### 7. Regional Speed-Lock Bypass
 - Built-in `CSpecialAppsHelper` hook keeps `NBT-DriveStats` accessible while driving even in speed-locked regions (Australia, Hong Kong, Taiwan, Japan, US).
 
 ---
 
-## BMW NBT Manager (Android Companion App)
+## BMW NBT Manager v1.8.0 (Android Companion App)
 
-Pair `NBT-DriveStats` with the free **[BMW NBT Manager](https://nbt.metsavend.ee)** Android app over your car's Wi-Fi (`http://192.168.105.1:8000`) for:
+Pair `NBT-DriveStats v0.7.0` with the free **[BMW NBT Manager](https://nbt.metsavend.ee)** Android app over your car's Wi-Fi (`http://192.168.105.1:8000`) for:
 - **1-Click Wireless Installs & Updates** with safe A/B slots and Dual-Network 4G/5G + Car Wi-Fi routing.
-- **Phone Fault Scanner & M-Sport Live Cockpit (`DTC` tab)** with full EN/ET descriptions and 1-tap report export.
+- **1-Click Shareable Car Health Report** — combines 30-ECU DTCs + ZF 8HP Clutches + Injectors + DPF + Battery Ah/SOH + EHC Air Suspension heights into one clean report ready to share via WhatsApp/Telegram.
+- **Sub-Tabbed `Car` (Faults / Live Cockpit / Service) & `Settings` (App & Car / SSH & ENET / ISTA Pack)** views with photorealistic 3D hardware visuals and full EN/ET UI.
 
 ---
 
 ## Installation
 
-1. **Windows Installer (ENET cable):** Download `NBT-DriveStats-Installer-v0.5.4.exe` from [Releases](https://github.com/Metsavend/nbt-drivestats/releases) and click **Install / Update**.
-2. **BMW NBT Manager / WebUI / USB:** Download `NBT-DriveStats-v0.5.4.zip` and install wirelessly via the app or WebUI.
+1. **1-Click Wireless (Recommended):** Open **BMW NBT Manager v1.8.0** → **Add-ons** → **1. Download** → **2. Install to Car** → **Reboot NBT**.
+2. **Manual Zip:** Download `NBT-DriveStats-v0.7.0-Addon.zip` from [Releases](https://github.com/Metsavend/nbt-drivestats/releases) and install via **Local .zip** in BMW NBT Manager or the NBT WebUI.
 3. **Python / Manual ENET Install:** See [installer/INSTALL.md](installer/INSTALL.md).
 
 ---
@@ -74,7 +91,7 @@ Pair `NBT-DriveStats` with the free **[BMW NBT Manager](https://nbt.metsavend.ee
 ## Coexistence & Safety
 - Uses **Etch ID `219`** — zero conflict with `NbtAndroidAuto` (`211`) or `myNBT Apps` (`214`).
 - Safe **A/B slot loader** (`libNbtDriveStats.so`) with 2-minute `proven` auto-rollback watchdog and USB kill-switch (`disable_drivestats.txt`).
-- All monitoring screens are **100% read-only**; only explicit user-confirmed actions (*Clear All Faults* / *Request DPF Regeneration*) send diagnostic write/routine requests.
+- All monitoring screens are **100% read-only**; write/service routines are strictly gated behind explicit user confirmation and 0 km/h speed interlocks.
 
 ---
 
