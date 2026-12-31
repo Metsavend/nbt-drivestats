@@ -12,6 +12,7 @@
 #include "../common/ds_clear.hpp"
 #include "../common/ds_dpf_clock.hpp"
 #include "../common/ds_regen.hpp"
+#include "../common/ds_service.hpp"
 #include "../common/ds_valid.hpp"
 #include "ds_speedlock.hpp"
 #include <fcntl.h>
@@ -920,7 +921,7 @@ static bool sendFullscreenImage(bool force) {
 }
 
 static int pageToSlot(unsigned page) {
-    if (page == 80u || page == 85u) return -1; /* native scrollable lists, not PNG */
+    if (page == 80u || page == 85u || page == 88u) return -1; /* native scrollable lists, not PNG */
     if (page >= 20u && page <= 90u && (page % 10u) == 0u) return (int)(page / 10u) - 2;
     return -1;
 }
@@ -1052,6 +1053,135 @@ static void refreshFaultLists(bool force) {
             g_app->updateModel(854u, t);
             g_shownFaultListHash = h;
         }
+    }
+}
+
+static ds_service::Snapshot g_svcSnap;
+static bool g_svcSnapLoaded = false;
+static int g_svcArmRow = -1;
+static long long g_svcArmAt = 0;
+static long long g_svcPendingId = 0;
+static char g_svcNotice[160] = "";
+static char g_svcShownHdr[160] = "";
+static unsigned g_svcShownHash = 0;
+
+static const char* svcRowAction(int row) {
+    switch (row) {
+    case 0:  return "refresh";
+    case 6:  return "emf_on";
+    case 7:  return "emf_off";
+    case 8:  return "batt_reg";
+    case 9:  return "cbs_oil";
+    case 10: return "cbs_fbrake";
+    case 11: return "cbs_rbrake";
+    case 12: return "cbs_fluid";
+    case 13: return "cbs_check";
+    default: return NULL;
+    }
+}
+
+static void refreshServicePage(bool force) {
+    if (!g_app || g_activePage != 88u) return;
+    const long long now = nowMs();
+    if (g_svcArmRow >= 0 && (now - g_svcArmAt > 8000 ||
+                             !g_cds.haveSpeed || !(g_cds.speed >= 0 && g_cds.speed <= 0.5))) {
+        g_svcArmRow = -1;
+        g_svcArmAt = 0;
+    }
+    if (ds_service::readSnapshot(g_svcSnap)) {
+        g_svcSnapLoaded = true;
+        if (g_svcPendingId && g_svcSnap.lastId >= g_svcPendingId) {
+            g_svcPendingId = 0;
+            g_svcNotice[0] = '\0';
+        }
+    }
+    if (g_svcPendingId && now - g_svcPendingId > 25000) {
+        g_svcPendingId = 0;
+        snprintf(g_svcNotice, sizeof(g_svcNotice), "%s",
+                 g_langEt ? "Aegus - proovi uuesti (suude sees)" : "Timed out - try again (ignition ON)");
+    }
+
+    char hdr[160];
+    if (g_svcArmRow >= 6) {
+        snprintf(hdr, sizeof(hdr), "%s",
+                 g_langEt ? "Kinnita 8s jooksul (Park, mootor valjas) - vajuta uuesti!"
+                          : "Confirm within 8s (Park, Engine OFF) - press again!");
+    } else if (g_svcPendingId) {
+        snprintf(hdr, sizeof(hdr), "%s",
+                 g_langEt ? "Kaivitan BMW UDS hoolduskasku..." : "Running BMW UDS service command...");
+    } else if (g_svcNotice[0]) {
+        snprintf(hdr, sizeof(hdr), "%s", g_svcNotice);
+    } else if (g_svcSnapLoaded && g_svcSnap.lastMsg[0]) {
+        const char* emfStr = g_svcSnap.emfMode == 1 ? " | EMF: WORKSHOP"
+                           : g_svcSnap.emfMode == 0 ? " | EMF: Normal" : "";
+        snprintf(hdr, sizeof(hdr), "%s%s", g_svcSnap.lastMsg, emfStr);
+    } else {
+        snprintf(hdr, sizeof(hdr), "%s",
+                 g_langEt ? "ZF 8HP & ISTA Hooldus (Park / 0 km/h)"
+                          : "ZF 8HP & ISTA Service (Park / 0 km/h)");
+    }
+    if (force || strcmp(hdr, g_svcShownHdr) != 0) {
+        g_app->updateModel(882u, hdr);
+        snprintf(g_svcShownHdr, sizeof(g_svcShownHdr), "%s", hdr);
+    }
+
+    char rows[14][96];
+    snprintf(rows[0], sizeof(rows[0]), "%s",
+             g_langEt ? "[>] Varskenda ZF 8HP & EMF olekut"
+                      : "[>] Refresh ZF 8HP & EMF Status");
+    static const char kClutchNames[5] = {'A', 'B', 'C', 'D', 'E'};
+    for (int i = 0; i < 5; ++i) {
+        if (g_svcSnapLoaded && g_svcSnap.hasEgs) {
+            snprintf(rows[1 + i], sizeof(rows[0]),
+                     g_langEt ? "ZF 8HP Sidur %c: %+d mbar | %+d ms [%s]"
+                              : "ZF 8HP Clutch %c: %+d mbar | %+d ms [%s]",
+                     kClutchNames[i], g_svcSnap.mbar[i], g_svcSnap.ms[i],
+                     ds_service::clutchGrade(g_svcSnap.mbar[i], g_svcSnap.ms[i]));
+        } else if (i == 0) {
+            snprintf(rows[1], sizeof(rows[0]), "%s",
+                     g_langEt ? "ZF 8HP Sidur A..E: vajuta Varskenda"
+                              : "ZF 8HP Clutches A..E: press Refresh");
+        } else {
+            snprintf(rows[1 + i], sizeof(rows[0]),
+                     g_langEt ? "ZF 8HP Sidur %c: --" : "ZF 8HP Clutch %c: --",
+                     kClutchNames[i]);
+        }
+    }
+    const char* emfTag = (g_svcSnapLoaded && g_svcSnap.emfMode == 1) ? " [ON]" : "";
+    snprintf(rows[6], sizeof(rows[0]), "%s%s%s",
+             g_svcArmRow == 6 ? "[CONFIRM] " : "[!] ",
+             g_langEt ? "EMF Hooldus SISSE (klotsid lahti)" : "EMF Workshop ON (Retract Pads)",
+             emfTag);
+    snprintf(rows[7], sizeof(rows[0]), "%s%s",
+             g_svcArmRow == 7 ? "[CONFIRM] " : "[!] ",
+             g_langEt ? "EMF Hooldus VALJA (tavaline)" : "EMF Workshop OFF (Normal)");
+    snprintf(rows[8], sizeof(rows[0]), "%s%s",
+             g_svcArmRow == 8 ? "[CONFIRM] " : "[!] ",
+             g_langEt ? "Registreeri uus aku (DDE/DME)" : "Register New Battery (DDE/DME)");
+    snprintf(rows[9], sizeof(rows[0]), "%s%s",
+             g_svcArmRow == 9 ? "[CONFIRM] " : "[!] ",
+             g_langEt ? "CBS Nullimine: Mootorioli" : "CBS Reset: Engine Oil");
+    snprintf(rows[10], sizeof(rows[0]), "%s%s",
+             g_svcArmRow == 10 ? "[CONFIRM] " : "[!] ",
+             g_langEt ? "CBS Nullimine: Esipidurid" : "CBS Reset: Front Brakes");
+    snprintf(rows[11], sizeof(rows[0]), "%s%s",
+             g_svcArmRow == 11 ? "[CONFIRM] " : "[!] ",
+             g_langEt ? "CBS Nullimine: Tagapidurid" : "CBS Reset: Rear Brakes");
+    snprintf(rows[12], sizeof(rows[0]), "%s%s",
+             g_svcArmRow == 12 ? "[CONFIRM] " : "[!] ",
+             g_langEt ? "CBS Nullimine: Pidurivedelik" : "CBS Reset: Brake Fluid");
+    snprintf(rows[13], sizeof(rows[0]), "%s%s",
+             g_svcArmRow == 13 ? "[CONFIRM] " : "[!] ",
+             g_langEt ? "CBS Nullimine: Soiduki kontroll" : "CBS Reset: Vehicle Check");
+
+    unsigned h = 2166136261u ^ (g_langEt ? 1u : 0u);
+    for (int i = 0; i < 14; ++i) h = fnvStr(h, rows[i]);
+    if (force || h != g_svcShownHash) {
+        bmw::Map<unsigned, bmw::Variant>* m = new bmw::Map<unsigned, bmw::Variant>[1];
+        for (unsigned r = 0; r < 14u; ++r) m[0][r].obj = new TextCell(rows[r]);
+        bmw::DataTableBase t(m, 1u);
+        g_app->updateModel(884u, t);
+        g_svcShownHash = h;
     }
 }
 
@@ -1246,6 +1376,8 @@ static void refreshModels(bool forceChart = false) {
     }
     if (g_activePage == 80u || g_activePage == 85u) {
         refreshFaultLists(forceChart);
+    } else if (g_activePage == 88u) {
+        refreshServicePage(forceChart);
     }
 }
 
@@ -1255,10 +1387,15 @@ static bool onPageFocus(void*, const bmw::Parcel& p) {
     p.readBool(focused);
     if ((focused && g_activePage!=PAGE) || (!focused && g_activePage==PAGE)) g_regen.cancel();
     if ((PAGE==80u && !focused) || (PAGE!=80u && focused)) g_armedAt=0;
+    if ((PAGE==88u && !focused) || (PAGE!=88u && focused)) { g_svcArmRow = -1; g_svcArmAt = 0; }
     if (focused) {
         g_activePage = PAGE;
         updateDpfFocus(nowMs());
         sendActiveRate(true);
+        if (PAGE == 88u && !g_svcPendingId) {
+            const long long id = nowMs();
+            if (ds_service::publishReq(id, "refresh")) g_svcPendingId = id;
+        }
         refreshModels(true);
     } else if (g_activePage == PAGE) {
         g_activePage = 0;
@@ -1311,7 +1448,7 @@ static void applyLanguageTexts() {
     unsigned off = g_langEt ? 1000u : 0u;
     static const unsigned kTextModels[] = {
         100u, 101u, 104u, 105u, 107u, 108u, 1090u, 1095u,
-        200u, 203u, 204u, 307u, 400u, 401u, 500u, 700u, 800u, 801u, 804u, 850u, 900u,
+        200u, 203u, 204u, 307u, 400u, 401u, 500u, 700u, 800u, 801u, 804u, 850u, 880u, 900u,
         950u, 963u, 966u
     };
     for (size_t i = 0; i < sizeof(kTextModels) / sizeof(kTextModels[0]); ++i) {
@@ -1428,6 +1565,48 @@ static bool onFaultRowClick(void*, const bmw::Parcel& p) {
     return true;
 }
 
+static bool onServiceRowClick(void*, const bmw::Parcel& p) {
+    if (g_activePage != 88u || g_svcPendingId) return true;
+    const unsigned n = p.size();
+    const unsigned char* raw = p.getRawData();
+    if (!raw || n < 4) return true;
+    const unsigned char* v = raw + n - 4;
+    const int row = (int)((unsigned)v[0] << 24 | (unsigned)v[1] << 16 | (unsigned)v[2] << 8 | (unsigned)v[3]);
+    const char* act = svcRowAction(row);
+    if (!act) return true;
+    const long long now = nowMs();
+    g_svcNotice[0] = '\0';
+    if (row == 0) {
+        g_svcArmRow = -1;
+        g_svcArmAt = 0;
+        if (ds_service::publishReq(now, act)) g_svcPendingId = now;
+        else snprintf(g_svcNotice, sizeof(g_svcNotice), "Could not queue request");
+        refreshServicePage(true);
+        return true;
+    }
+    if (!g_cds.haveSpeed || !(g_cds.speed >= 0 && g_cds.speed <= 0.5)) {
+        g_svcArmRow = -1;
+        g_svcArmAt = 0;
+        snprintf(g_svcNotice, sizeof(g_svcNotice), "%s",
+                 g_langEt ? "Auto peab seisma (0 km/h)!" : "Vehicle must be stopped (0 km/h)!");
+        refreshServicePage(true);
+        return true;
+    }
+    if (g_svcArmRow != row || now - g_svcArmAt > 8000) {
+        g_svcArmRow = row;
+        g_svcArmAt = now;
+        refreshServicePage(true);
+        return true;
+    }
+    if (now - g_svcArmAt < 500) return true;
+    g_svcArmRow = -1;
+    g_svcArmAt = 0;
+    if (ds_service::publishReq(now, act)) g_svcPendingId = now;
+    else snprintf(g_svcNotice, sizeof(g_svcNotice), "Could not queue request");
+    refreshServicePage(true);
+    return true;
+}
+
 static void launchBootScript() {
     char script[128];
     snprintf(script, sizeof(script), "%s/ds-boot.sh", kSlotLink);
@@ -1538,6 +1717,7 @@ static void* createApp(void* disp, const char* name, const void* b1, const void*
     bmw::ActionDelegate dClear  = {&g_cds, onClearDtc};
     bmw::ActionDelegate dSelEcu = {&g_cds, onSelectEcu};
     bmw::ActionDelegate dFltRow = {&g_cds, onFaultRowClick};
+    bmw::ActionDelegate dSvcRow = {&g_cds, onServiceRowClick};
     bmw::ActionDelegate dFsNext = {&g_cds, onFsNext};
     bmw::ActionDelegate dFsPrev = {&g_cds, onFsPrev};
     bmw::ActionDelegate dTurbo  = {&g_cds, onToggleTurbo};
@@ -1558,6 +1738,7 @@ static void* createApp(void* disp, const char* name, const void* b1, const void*
     g_app->addHandler(87u, dClear);
     g_app->addHandler(83u, dSelEcu);
     g_app->addHandler(86u, dFltRow);
+    g_app->addHandler(885u, dSvcRow);
     g_app->addHandler(122u, dTurbo);
     g_app->addHandler(962u, dFsNext);
     g_app->addHandler(965u, dFsPrev);
@@ -1576,6 +1757,7 @@ static void* createApp(void* disp, const char* name, const void* b1, const void*
     bmw::ActionDelegate dF70 = {&g_cds, onPageFocus<70u>};
     bmw::ActionDelegate dF80 = {&g_cds, onPageFocus<80u>};
     bmw::ActionDelegate dF85 = {&g_cds, onPageFocus<85u>};
+    bmw::ActionDelegate dF88 = {&g_cds, onPageFocus<88u>};
     bmw::ActionDelegate dF90 = {&g_cds, onPageFocus<90u>};
     bmw::ActionDelegate dF95 = {&g_cds, onPageFocus<95u>};
     g_app->addHandler(20u, 1u, dF20);
@@ -1586,6 +1768,7 @@ static void* createApp(void* disp, const char* name, const void* b1, const void*
     g_app->addHandler(70u, 1u, dF70);
     g_app->addHandler(80u, 1u, dF80);
     g_app->addHandler(85u, 1u, dF85);
+    g_app->addHandler(88u, 1u, dF88);
     g_app->addHandler(90u, 1u, dF90);
     g_app->addHandler(95u, 1u, dF95);
 

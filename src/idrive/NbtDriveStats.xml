@@ -12,6 +12,7 @@
       <combinedAction id="15"><actions><raAction id="1110"/><hmiAction id="1111" target="95"/></actions></combinedAction>
       <combinedAction id="16"><actions><raAction id="1112"/><hmiAction id="1113" target="95"/></actions></combinedAction>
       <hmiAction id="17" target="80"/>
+      <hmiAction id="188" target="88"/>
       <combinedAction id="18"><actions><raAction id="1100"/><hmiAction id="1101" target="95"/></actions></combinedAction>
       <raAction id="19"/>
       <raAction id="21"/>
@@ -23,6 +24,7 @@
       <combinedAction id="82"><actions><raAction id="83"/><hmiAction id="84" target="85"/></actions></combinedAction>
       <raAction id="86"/>
       <raAction id="87"/>
+      <raAction id="885"/>
       <raAction id="122"/>
       <raAction id="962"/>
       <raAction id="965"/>
@@ -70,6 +72,10 @@
       <raDataModel id="852"/>
       <raListModel id="854"/>
 
+      <textIdModel id="880" textId="880" preinst="false"/>
+      <raDataModel id="882"/>
+      <raListModel id="884"/>
+
       <textIdModel id="900" textId="900" preinst="false"/>
       <textIdModel id="950" textId="950" preinst="false"/>
       <textIdModel id="1095" textId="1095" preinst="false"/>
@@ -96,6 +102,7 @@
           <button id="115" action="15" model="106" text="Cylinder Balance"/>
           <button id="116" action="16" model="107" text="Battery &amp; IBS"/>
           <button id="117" action="17" model="108" text="Fault Codes (DTC Reader)"/>
+          <button id="125" action="188" model="880" text="Service &amp; Gearbox (ISTA)"/>
           <button id="121" action="122" model="1096" text="Live Rate: 1.0s (Normal)"/>
           <checkbox id="118" action="19" model="109" text="Eesti keel (Estonian)"/>
         </components>
@@ -219,6 +226,18 @@
         <components>
           <label id="851" model="852" text=""><properties><property id="1" value="true"/><property id="2" value="false"/></properties></label>
           <list id="853" model="854" action="86"/>
+        </components>
+      </hmiState>
+
+      <!-- Service & Gearbox (page 88): ZF 8HP Clutch Health, EMF Workshop Mode, Battery Reg & CBS Reset -->
+      <hmiState id="88" parentId="10" textModel="880" text="Service &amp; Gearbox">
+        <properties>
+          <property id="24" value="3"/>
+          <property id="36" value="true"/>
+        </properties>
+        <components>
+          <label id="881" model="882" text=""><properties><property id="1" value="true"/><property id="2" value="false"/></properties></label>
+          <list id="883" model="884" action="885"/>
         </components>
       </hmiState>
 

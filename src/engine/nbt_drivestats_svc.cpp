@@ -18,6 +18,7 @@
 #include "powertrain.hpp"
 #include "xdrive.hpp"
 #include "dpf_request.hpp"
+#include "../common/ds_service.hpp"
 #include "../common/ds_dpf_clock.hpp"
 #include <errno.h>
 #include <math.h>
@@ -556,6 +557,185 @@ static void handleFilterRequest(UdsData& u) {
     }
     if (io.socket>=0) close(io.socket);
     ds_regen::reply(id,result);
+}
+
+static ds_service::Snapshot g_svcState;
+static bool g_svcInit = false;
+
+static int svcTxRx(int sock, unsigned char ecu, const unsigned char* req, int reqLen,
+                   unsigned char* resp, int respCap, int timeoutMs) {
+    if (g_stop || reqLen <= 0) return -1;
+    if (sock < 0) return g_mostUds.txrx(ecu, req, reqLen, resp, respCap, timeoutMs);
+    return hsfz_uds_request(sock, ecu, req, reqLen, resp, respCap, timeoutMs);
+}
+
+static void svcReadStatus(int sock, ds_service::Snapshot& st) {
+    unsigned char resp[64];
+    // 1. ZF 8HP Clutch Adaptation Pressures (22 41 3A -> 5x int16 BE mbar) & Rapid Fill Times (22 41 40 -> 5x int16 BE ms)
+    unsigned char qKpf[3] = {0x22, 0x41, 0x3A};
+    unsigned char qKsf[3] = {0x22, 0x41, 0x40};
+    int r1 = svcTxRx(sock, ds_service::kEcuEgs, qKpf, 3, resp, sizeof(resp), 600);
+    bool gotKpf = (r1 >= 13 && resp[0] == 0x62 && resp[1] == 0x41 && resp[2] == 0x3A);
+    if (gotKpf) {
+        for (int i = 0; i < 5; ++i) {
+            short v = (short)(((unsigned)resp[3 + i * 2] << 8) | (unsigned)resp[4 + i * 2]);
+            st.mbar[i] = (int)v;
+        }
+    }
+    int r2 = svcTxRx(sock, ds_service::kEcuEgs, qKsf, 3, resp, sizeof(resp), 600);
+    bool gotKsf = (r2 >= 13 && resp[0] == 0x62 && resp[1] == 0x41 && resp[2] == 0x40);
+    if (gotKsf) {
+        for (int i = 0; i < 5; ++i) {
+            short v = (short)(((unsigned)resp[3 + i * 2] << 8) | (unsigned)resp[4 + i * 2]);
+            st.ms[i] = (int)v;
+        }
+    }
+    if (gotKpf || gotKsf) st.hasEgs = true;
+
+    // 2. EMF Parking Brake Workshop Mode Status (22 D8 0F -> 62 D8 0F <0|1>)
+    unsigned char qEmf[3] = {0x22, 0xD8, 0x0F};
+    int r3 = svcTxRx(sock, ds_service::kEcuEmf, qEmf, 3, resp, sizeof(resp), 500);
+    if (r3 >= 4 && resp[0] == 0x62 && resp[1] == 0xD8 && resp[2] == 0x0F) {
+        st.emfMode = (resp[3] != 0) ? 1 : 0;
+    } else if (r3 < 0) {
+        st.emfMode = -1;
+    }
+}
+
+static bool svcExecAction(int sock, const char* act, ds_service::Snapshot& st) {
+    unsigned char resp[64];
+    unsigned char ext[2] = {0x10, 0x03};
+
+    if (strcmp(act, "refresh") == 0) {
+        svcReadStatus(sock, st);
+        snprintf(st.lastMsg, sizeof(st.lastMsg),
+                 st.hasEgs ? "ZF 8HP & EMF status updated" : "EMF status updated (no ZF 8HP EGS response)");
+        return st.hasEgs || st.emfMode >= 0;
+    }
+
+    if (strcmp(act, "emf_on") == 0) {
+        (void)svcTxRx(sock, ds_service::kEcuEmf, ext, 2, resp, sizeof(resp), 600);
+        unsigned char modeOn[4] = {0x2E, 0xD8, 0x0F, 0x01};
+        int r1 = svcTxRx(sock, ds_service::kEcuEmf, modeOn, 4, resp, sizeof(resp), 1200);
+        if (r1 < 1) { snprintf(st.lastMsg, sizeof(st.lastMsg), "No response from EMF (0x2A) - manual handbrake?"); return false; }
+        if (resp[0] == 0x7F && r1 >= 3) { snprintf(st.lastMsg, sizeof(st.lastMsg), "EMF Workshop ON: %s", ds_service::nrcText(resp[2])); return false; }
+        if (resp[0] != 0x6E) { snprintf(st.lastMsg, sizeof(st.lastMsg), "EMF Workshop ON unexpected 0x%02X", resp[0]); return false; }
+        // Move calipers to Montage (assembly / pad-change) position: 31 01 A8 03 02
+        unsigned char moveCmd[5] = {0x31, 0x01, 0xA8, 0x03, 0x02};
+        int r2 = svcTxRx(sock, ds_service::kEcuEmf, moveCmd, 5, resp, sizeof(resp), 2500);
+        svcReadStatus(sock, st);
+        if (r2 >= 1 && resp[0] == 0x71) {
+            snprintf(st.lastMsg, sizeof(st.lastMsg), "EMF Workshop ON - calipers moving to pad-change position!");
+            return true;
+        }
+        if (r2 >= 3 && resp[0] == 0x7F) {
+            snprintf(st.lastMsg, sizeof(st.lastMsg), "EMF mode set, retract: %s", ds_service::nrcText(resp[2]));
+            return false;
+        }
+        snprintf(st.lastMsg, sizeof(st.lastMsg), "EMF Workshop Mode enabled (retract status pending)");
+        return true;
+    }
+
+    if (strcmp(act, "emf_off") == 0) {
+        (void)svcTxRx(sock, ds_service::kEcuEmf, ext, 2, resp, sizeof(resp), 600);
+        unsigned char modeOff[4] = {0x2E, 0xD8, 0x0F, 0x00};
+        int r1 = svcTxRx(sock, ds_service::kEcuEmf, modeOff, 4, resp, sizeof(resp), 1200);
+        svcReadStatus(sock, st);
+        if (r1 >= 1 && resp[0] == 0x6E) {
+            snprintf(st.lastMsg, sizeof(st.lastMsg), "EMF Workshop OFF - pull parking brake switch once to calibrate");
+            return true;
+        }
+        if (r1 >= 3 && resp[0] == 0x7F) { snprintf(st.lastMsg, sizeof(st.lastMsg), "EMF Workshop OFF: %s", ds_service::nrcText(resp[2])); return false; }
+        snprintf(st.lastMsg, sizeof(st.lastMsg), "No response from EMF (0x2A)");
+        return false;
+    }
+
+    if (strcmp(act, "batt_reg") == 0) {
+        (void)svcTxRx(sock, ds_service::kEcuDde, ext, 2, resp, sizeof(resp), 600);
+        unsigned char battCmd[7] = {0x31, 0x01, 0xF0, 0x30, 0x00, 0x10, 0x00};
+        int r = svcTxRx(sock, ds_service::kEcuDde, battCmd, 7, resp, sizeof(resp), 2000);
+        if (r >= 1 && resp[0] == 0x71) {
+            snprintf(st.lastMsg, sizeof(st.lastMsg), "Battery replacement registered in DDE/DME (0x12)!");
+            return true;
+        }
+        if (r >= 3 && resp[0] == 0x7F) { snprintf(st.lastMsg, sizeof(st.lastMsg), "Battery reg: %s", ds_service::nrcText(resp[2])); return false; }
+        snprintf(st.lastMsg, sizeof(st.lastMsg), "No response from DDE/DME (0x12)");
+        return false;
+    }
+
+    // CBS Reset on KOMBI (0x60): 2E 10 01 <id> 00 64 1F 80 00 0F FF 0F 3F FF 00
+    unsigned char cbsId = 0;
+    const char* cbsName = NULL;
+    if (strcmp(act, "cbs_oil") == 0)        { cbsId = 0x01; cbsName = "Engine Oil"; }
+    else if (strcmp(act, "cbs_front") == 0) { cbsId = 0x02; cbsName = "Front Brakes"; }
+    else if (strcmp(act, "cbs_rear") == 0)  { cbsId = 0x06; cbsName = "Rear Brakes"; }
+    else if (strcmp(act, "cbs_fluid") == 0) { cbsId = 0x03; cbsName = "Brake Fluid"; }
+    else if (strcmp(act, "cbs_check") == 0) { cbsId = 0x11; cbsName = "Vehicle Check"; }
+    if (cbsId) {
+        (void)svcTxRx(sock, ds_service::kEcuKombi, ext, 2, resp, sizeof(resp), 600);
+        unsigned char cbsCmd[15] = {0x2E, 0x10, 0x01, cbsId, 0x00, 0x64, 0x1F, 0x80, 0x00, 0x0F, 0xFF, 0x0F, 0x3F, 0xFF, 0x00};
+        int r = svcTxRx(sock, ds_service::kEcuKombi, cbsCmd, 15, resp, sizeof(resp), 2000);
+        if (r >= 1 && resp[0] == 0x6E) {
+            snprintf(st.lastMsg, sizeof(st.lastMsg), "CBS %s reset to 100%% (KOMBI 0x60)!", cbsName);
+            return true;
+        }
+        if (r >= 3 && resp[0] == 0x7F) { snprintf(st.lastMsg, sizeof(st.lastMsg), "CBS %s: %s", cbsName, ds_service::nrcText(resp[2])); return false; }
+        snprintf(st.lastMsg, sizeof(st.lastMsg), "No response from KOMBI (0x60)");
+        return false;
+    }
+
+    snprintf(st.lastMsg, sizeof(st.lastMsg), "Unknown service action: %s", act);
+    return false;
+}
+
+static void handleServiceRequest(UdsData& u, const char* directAction = NULL) {
+    if (!g_svcInit) { ds_service::initSnapshot(g_svcState); g_svcInit = true; }
+    long long id = nowMs();
+    char act[48] = "";
+    if (directAction && directAction[0]) {
+        snprintf(act, sizeof(act), "%s", directAction);
+    } else if (!ds_service::takeReq(id, act, sizeof(act))) {
+        return;
+    }
+    u.burst.invalidate();
+    g_svcState.lastId = id;
+    snprintf(g_svcState.lastAction, sizeof(g_svcState.lastAction), "%s", act);
+
+    // Hard safety interlock: every non-read service command requires vehicle stopped (0 km/h)
+    if (strcmp(act, "refresh") != 0) {
+        CdsData latest = {};
+        readCds(latest);
+        if (latest.haveSpeed && latest.speedKmh > 0.5) {
+            g_svcState.lastOk = 0;
+            snprintf(g_svcState.lastMsg, sizeof(g_svcState.lastMsg), "Refused: vehicle moving (%.0f km/h) - stop car first!", latest.speedKmh);
+            ds_service::writeSnapshot(g_svcState);
+            return;
+        }
+    }
+
+    int sock = -1;
+    if (!g_mostUds.ready()) {
+        char err[64];
+        if (u.zgwIp[0]) sock = hsfz_connect(u.zgwIp, HSFZ_PORT, 700, err, sizeof(err));
+        if (sock < 0) {
+            char disc[32] = "";
+            if (hsfz_discover_zgw(disc, sizeof(disc), 500)) {
+                sock = hsfz_connect(disc, HSFZ_PORT, 700, err, sizeof(err));
+                if (sock >= 0) snprintf(u.zgwIp, sizeof(u.zgwIp), "%s", disc);
+            }
+        }
+        if (sock < 0) {
+            g_svcState.lastOk = 0;
+            snprintf(g_svcState.lastMsg, sizeof(g_svcState.lastMsg), "UDS bus unavailable (no MOST / ZGW)");
+            ds_service::writeSnapshot(g_svcState);
+            return;
+        }
+    }
+
+    const bool ok = svcExecAction(sock, act, g_svcState);
+    if (sock >= 0) close(sock);
+    g_svcState.lastOk = ok ? 1 : 0;
+    ds_service::writeSnapshot(g_svcState);
 }
 
 static xdrive::Monitor g_drive;
@@ -1135,6 +1315,10 @@ int main() {
     // Never execute an action left over from an earlier process.
     unlink(ds_regen::kReq);
     unlink(ds_regen::kReply);
+    unlink(ds_service::kReqFile);
+    ds_service::initSnapshot(g_svcState);
+    g_svcInit = true;
+    ds_service::writeSnapshot(g_svcState);
     /* Start OBD-free internal MOST 06/F0/050 diagnostic tunnel client */
     g_mostUds.start();
 
@@ -1172,6 +1356,7 @@ int main() {
 
         /* Check commands from iDrive plugin */
         if (access(ds_regen::kReq,F_OK)==0) handleFilterRequest(uds);
+        if (access(ds_service::kReqFile,F_OK)==0) handleServiceRequest(uds);
         if (access(ds_clear::kReq,F_OK)==0) uds.burst.invalidate();
         handleClearRequest(uds);
         if (access(kCmdFile, F_OK) == 0) {
@@ -1198,6 +1383,10 @@ int main() {
                 CdsData latest={};
                 readCds(latest);
                 clearDtcsCmd(uds, latest, arg);
+            }
+            else if (strncmp(cmd, "svc ", 4) == 0) {
+                char act[40] = "";
+                if (sscanf(cmd + 4, "%39s", act) == 1) handleServiceRequest(uds, act);
             }
             else if (strncmp(cmd, "poll", 4) == 0) {
                 // Retry a missing controller on manual refresh without scanning DIDs.
