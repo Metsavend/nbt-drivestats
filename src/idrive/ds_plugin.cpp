@@ -836,6 +836,9 @@ static bool sendPageImage(int slot, bool force) {
     return true;
 }
 
+static double g_extraFuelTempC = 0.0, g_extraInjQtyMg = 0.0, g_extraOilPressBar = 0.0;
+static unsigned g_extraMask = 0u;
+
 static ds_service::Snapshot g_svcSnap;
 static bool g_svcSnapLoaded = false;
 static int g_svcArmRow = -1;
@@ -921,8 +924,13 @@ static bool sendFullscreenImage(bool force) {
     fm.sootG = g_curEd.sootG;
     fm.ashG = g_curEd.ashG;
     fm.dpfTempC = g_curEd.dpfTempC;
+    fm.dpfDiffHpa = g_curEd.diffHpa;
     fm.lastRegenKm = g_curEd.lastRegenKm;
     fm.peakBoostBar = g_wt.peakBoostBar > g_curEd.boostBar ? g_wt.peakBoostBar : g_curEd.boostBar;
+    fm.fuelTempC = g_extraFuelTempC;
+    fm.injQtyMg = g_extraInjQtyMg;
+    fm.oilPressBar = g_extraOilPressBar;
+    fm.extraMask = g_extraMask;
     fm.regenActive = g_curEd.regenActive;
     fm.socPct = g_curBd.socPct;
     fm.battV = g_curBd.voltageV;
@@ -1350,6 +1358,12 @@ static void refreshModels(bool forceChart = false) {
             }
             else if (strncmp(line, "eng_raw=", 8) == 0) {
                 snprintf(g_rawEng, sizeof(g_rawEng), "%s", line + 8);
+            }
+            else if (strncmp(line, "eng_extra=", 10) == 0) {
+                double ft = 0, iq = 0, op = 0; unsigned em = 0;
+                if (sscanf(line + 10, "%lf,%lf,%lf,%u", &ft, &iq, &op, &em) == 4) {
+                    g_extraFuelTempC = ft; g_extraInjQtyMg = iq; g_extraOilPressBar = op; g_extraMask = em;
+                }
             }
             else if (strncmp(line, "egs_raw=", 8) == 0) {
                 snprintf(g_rawEgs, sizeof(g_rawEgs), "%s", line + 8);

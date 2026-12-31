@@ -225,6 +225,10 @@ struct UdsData {
     double battCurrentA;
     double battSocPct;
     double battTempC;
+    double fuelTempC;
+    double injQtyMg;
+    double oilPressBar;
+    unsigned extraSensorMask;
     double egsOilC;
     char egsGear[16];
     char egsLockup[16];
@@ -364,6 +368,27 @@ static void pollPowertrain(int s,UdsData& u) {
         if (u.phase==6) readValue(s,u,SOC,550);
         if (u.phase==0 || u.phase==4) readGroup(s,u,RPM,AIR_TEMP);
         if (u.phase==2 || u.phase==7) readGroup(s,u,COOLANT,OIL);
+        if (c.engine->indirect) {
+            unsigned char eb[16];
+            if (u.phase==1) {
+                if (udsReadDidList(s,HSFZ_ECU_DDE,0x4459,2,eb,sizeof(eb),350)>=2) {
+                    unsigned raw=((unsigned)eb[0]<<8)|eb[1];
+                    double v=(double)raw*0.01-50.0;
+                    if (v>-45.0 && v<150.0) { u.fuelTempC=v; u.extraSensorMask|=1u; }
+                }
+            } else if (u.phase==3) {
+                if (udsReadDidList(s,HSFZ_ECU_DDE,0x45D4,2,eb,sizeof(eb),350)>=2) {
+                    unsigned raw=((unsigned)eb[0]<<8)|eb[1];
+                    double v=(double)raw*0.003052-100.0;
+                    if (v>=-5.0 && v<150.0) { u.injQtyMg=v; u.extraSensorMask|=2u; }
+                }
+            } else if (u.phase==5) {
+                if (udsReadDidList(s,HSFZ_ECU_DDE,0x4B5E,2,eb,sizeof(eb),350)>=2) {
+                    unsigned raw=((unsigned)eb[0]<<8)|eb[1];
+                    if (raw>100 && raw<15000) { u.oilPressBar=(double)raw*0.001; u.extraSensorMask|=4u; }
+                }
+            }
+        }
     } else if (c.engine) {
         readValue(s,u,RPM);
         switch (u.phase%4) {
@@ -1335,6 +1360,8 @@ static void writeState(const FuelRing& r1, const FuelRing& r10, const CdsData& c
             uds.connected ? 1 : 0, uds.regenActive,
             uds.sootG, uds.ashG, uds.dpfTempC, uds.lastRegenKm,
             uds.boostBar, uds.railBar, uds.battV,valid,uds.diffHpa,uds.battSocPct,uds.sootLoadG);
+    fprintf(f, "eng_extra=%.1f,%.2f,%.2f,%u\n",
+            uds.fuelTempC, uds.injQtyMg, uds.oilPressBar, uds.extraSensorMask);
     fprintf(f, "engine_profile=%06X\n",uds.sgbd);
     fprintf(f,"gearbox_profile=%06X\nsecond_profile=%06X\n",uds.gearId,uds.secondId);
     fprintf(f,"profile_raw=%u,%.0f,%s,%s,%u\n",engine?engine->family:0u,uds.rpm,

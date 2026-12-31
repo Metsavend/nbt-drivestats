@@ -1476,8 +1476,13 @@ struct CarXrayData {
     double sootG;
     double ashG;
     double dpfTempC;
+    double dpfDiffHpa;
     double lastRegenKm;
     double peakBoostBar;
+    double fuelTempC;
+    double injQtyMg;
+    double oilPressBar;
+    unsigned extraMask;
     int regenActive;
     double boostBar;
     double socPct;
@@ -1671,8 +1676,13 @@ struct FullscreenMeta {
     double sootG;
     double ashG;
     double dpfTempC;
+    double dpfDiffHpa;
     double lastRegenKm;
     double peakBoostBar;
+    double fuelTempC;
+    double injQtyMg;
+    double oilPressBar;
+    unsigned extraMask;
     int regenActive;
     double socPct;
     double battV;
@@ -1914,8 +1924,13 @@ static unsigned renderFullscreenCockpitPng(const FullscreenMeta& m, uint8_t* out
         }
         snprintf(buf, sizeof(buf), "%.0f C", m.coolantC);
         drawMetricTile3d(rgb, W, H, 22, 56, 258, 92, et ? "JAHUTUSVEDELIK" : "COOLANT TEMP", buf, 72, 198, 255);
-        snprintf(buf, sizeof(buf), "%.0f C", m.iatC);
-        drawMetricTile3d(rgb, W, H, 22, 160, 258, 92, et ? "SISSELASKE TEMP" : "INTAKE AIR TEMP", buf, 165, 215, 255);
+        if (m.extraMask & 1u) {
+            snprintf(buf, sizeof(buf), "%.0f C", m.fuelTempC);
+            drawMetricTile3d(rgb, W, H, 22, 160, 258, 92, et ? "KUTUSE TEMP" : "FUEL TEMP", buf, 165, 215, 255);
+        } else {
+            snprintf(buf, sizeof(buf), "%.0f C", m.iatC);
+            drawMetricTile3d(rgb, W, H, 22, 160, 258, 92, et ? "SISSELASKE TEMP" : "INTAKE AIR TEMP", buf, 165, 215, 255);
+        }
         snprintf(buf, sizeof(buf), "%.0f rpm", m.rpm);
         drawMetricTile3d(rgb, W, H, 22, 264, 258, 92, et ? "MOOTORI POORDED" : "ENGINE RPM", buf, 242, 246, 255);
 
@@ -1923,9 +1938,12 @@ static unsigned renderFullscreenCockpitPng(const FullscreenMeta& m, uint8_t* out
         drawMetricTile3d(rgb, W, H, 680, 56, 258, 92, et ? "TURBO ROHK" : "BOOST PRESSURE", buf, 255, 152, 58);
         snprintf(buf, sizeof(buf), "%.0f bar", m.railBar);
         drawMetricTile3d(rgb, W, H, 680, 160, 258, 92, et ? "KUTUSELATI ROHK" : "RAIL PRESSURE", buf, 110, 232, 162);
-        if (m.family == 1) {
-            snprintf(buf, sizeof(buf), "%.1f g | %.0f C", m.sootG, m.dpfTempC);
-            drawMetricTile3d(rgb, W, H, 680, 264, 258, 92, et ? "DPF TAHM / TEMP" : "DPF SOOT / TEMP", buf,
+        if (m.extraMask & 4u) {
+            snprintf(buf, sizeof(buf), "%.2f bar", m.oilPressBar);
+            drawMetricTile3d(rgb, W, H, 680, 264, 258, 92, et ? "OLIROHK (OIL P)" : "OIL PRESSURE", buf, 82, 232, 142);
+        } else if (m.family == 1) {
+            snprintf(buf, sizeof(buf), "%.1f g | %.0f hPa", m.sootG, m.dpfDiffHpa);
+            drawMetricTile3d(rgb, W, H, 680, 264, 258, 92, et ? "DPF TAHM / ROHK" : "DPF SOOT / DIFF P", buf,
                              m.sootG > 30.0 ? 255 : 245, m.sootG > 30.0 ? 96 : 210, m.sootG > 30.0 ? 78 : 96);
         } else {
             snprintf(buf, sizeof(buf), "%.0f km", m.rangeKm);
@@ -1949,17 +1967,18 @@ static unsigned renderFullscreenCockpitPng(const FullscreenMeta& m, uint8_t* out
 
         snprintf(buf, sizeof(buf), "%.0f C", m.dpfTempC);
         drawMetricTile3d(rgb, W, H, 22, 56, 258, 92, et ? "DPF HEITGAASI TEMP" : "DPF EXHAUST TEMP", buf, 255, 152, 58);
+        snprintf(buf, sizeof(buf), "%.0f hPa", m.dpfDiffHpa);
+        drawMetricTile3d(rgb, W, H, 22, 160, 258, 92, et ? "DPF DIFERENTSIAALROHK" : "DPF DIFF PRESSURE", buf,
+                         m.dpfDiffHpa > 120.0 ? 255 : 72, m.dpfDiffHpa > 120.0 ? 96 : 198, m.dpfDiffHpa > 120.0 ? 72 : 255);
         snprintf(buf, sizeof(buf), "%.1f g", m.ashG);
-        drawMetricTile3d(rgb, W, H, 22, 160, 258, 92, et ? "TUHAMASS (ASH)" : "ASH MASS", buf, 195, 212, 235);
-        snprintf(buf, sizeof(buf), "%.0f km", m.lastRegenKm);
-        drawMetricTile3d(rgb, W, H, 22, 264, 258, 92, et ? "VIIMANE REGEN" : "SINCE LAST REGEN", buf, 72, 198, 255);
+        drawMetricTile3d(rgb, W, H, 22, 264, 258, 92, et ? "TUHAMASS (ASH)" : "ASH MASS", buf, 195, 212, 235);
 
-        snprintf(buf, sizeof(buf), "%.0f C", m.coolantC);
-        drawMetricTile3d(rgb, W, H, 680, 56, 258, 92, et ? "JAHUTUSVEDELIK" : "COOLANT TEMP", buf, 110, 210, 255);
+        snprintf(buf, sizeof(buf), "%.0f km", m.lastRegenKm);
+        drawMetricTile3d(rgb, W, H, 680, 56, 258, 92, et ? "VIIMANE REGEN" : "SINCE LAST REGEN", buf, 110, 210, 255);
         snprintf(buf, sizeof(buf), "%.0f C", m.oilC);
         drawMetricTile3d(rgb, W, H, 680, 160, 258, 92, et ? "MOOTORIOLI" : "ENGINE OIL", buf, 255, 178, 72);
-        snprintf(buf, sizeof(buf), "%.2f bar", m.boostBar);
-        drawMetricTile3d(rgb, W, H, 680, 264, 258, 92, et ? "TURBO ROHK" : "BOOST PRESSURE", buf, 110, 232, 162);
+        snprintf(buf, sizeof(buf), "%.0f C", m.coolantC);
+        drawMetricTile3d(rgb, W, H, 680, 264, 258, 92, et ? "JAHUTUSVEDELIK" : "COOLANT TEMP", buf, 110, 232, 162);
     } else if (m.fsPage == 5) {
         /* 3D STUDIO DYNAMIC 4 / 6 / 8 COMMON-RAIL INJECTORS VIEW */
         fillRect(rgb, W, H, 8, 37, 944, 342, 4, 5, 8);
@@ -1997,15 +2016,25 @@ static unsigned renderFullscreenCockpitPng(const FullscreenMeta& m, uint8_t* out
         }
         ds_font::drawSmoothCentered(rgb, W, H, 480, 336, et ? "PIHUSTITE KORREKTSIOON (mg/hub)" : "INJECTOR CORRECTION (mg/hub)", 12, 130, 148, 172);
 
-        snprintf(buf, sizeof(buf), "%.0f bar", m.railBar);
-        drawMetricTile3d(rgb, W, H, 22, 56, 220, 92, et ? "KUTUSELATI ROHK" : "RAIL PRESSURE", buf, 72, 198, 255);
+        if (m.extraMask & 2u) {
+            snprintf(buf, sizeof(buf), "%.1f mg", m.injQtyMg);
+            drawMetricTile3d(rgb, W, H, 22, 56, 220, 92, et ? "PRITSEKOGUS" : "INJECTED QTY", buf, 72, 198, 255);
+        } else {
+            snprintf(buf, sizeof(buf), "%.0f bar", m.railBar);
+            drawMetricTile3d(rgb, W, H, 22, 56, 220, 92, et ? "KUTUSELATI ROHK" : "RAIL PRESSURE", buf, 72, 198, 255);
+        }
         snprintf(buf, sizeof(buf), "%.1f L/100", m.liveL100);
         drawMetricTile3d(rgb, W, H, 22, 160, 220, 92, et ? "HETKEKULU" : "INSTANT FUEL", buf, 245, 248, 255);
-        snprintf(buf, sizeof(buf), "%.0f C", m.coolantC);
-        drawMetricTile3d(rgb, W, H, 22, 264, 220, 92, et ? "JAHUTUSVEDELIK" : "COOLANT TEMP", buf, 150, 210, 255);
+        snprintf(buf, sizeof(buf), "%.0f bar", m.railBar);
+        drawMetricTile3d(rgb, W, H, 22, 264, 220, 92, et ? "KUTUSELATI ROHK" : "RAIL PRESSURE", buf, 150, 210, 255);
 
-        snprintf(buf, sizeof(buf), "%.0f C", m.oilC);
-        drawMetricTile3d(rgb, W, H, 718, 56, 220, 92, et ? "MOOTORIOLI" : "ENGINE OIL", buf, 255, 168, 66);
+        if (m.extraMask & 1u) {
+            snprintf(buf, sizeof(buf), "%.0f C", m.fuelTempC);
+            drawMetricTile3d(rgb, W, H, 718, 56, 220, 92, et ? "KUTUSE TEMP" : "FUEL TEMP", buf, 255, 168, 66);
+        } else {
+            snprintf(buf, sizeof(buf), "%.0f C", m.oilC);
+            drawMetricTile3d(rgb, W, H, 718, 56, 220, 92, et ? "MOOTORIOLI" : "ENGINE OIL", buf, 255, 168, 66);
+        }
         snprintf(buf, sizeof(buf), "%.1f L/100", m.avgL100);
         drawMetricTile3d(rgb, W, H, 718, 160, 220, 92, et ? "KESKMINE KULU" : "AVG FUEL", buf, 110, 232, 162);
         snprintf(buf, sizeof(buf), "%.0f rpm", m.rpm);
