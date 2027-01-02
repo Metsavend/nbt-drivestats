@@ -115,7 +115,7 @@ def build_all():
         (res_dir / "NbtDriveStats_ALL_Images.zip", "slot/NbtDriveStats_ALL_Images.zip", SLOT + "/NbtDriveStats_ALL_Images.zip", "644"),
     ]
 
-    manifest = {"version": "0.7.2", "rt_dir": RT_DIR, "plugin_dir": PLUGIN_DIR, "files": []}
+    manifest = {"version": "0.7.3", "rt_dir": RT_DIR, "plugin_dir": PLUGIN_DIR, "files": []}
     for src, rel, target, mode in files:
         data = src.read_bytes()
         if rel.endswith(".sh"):

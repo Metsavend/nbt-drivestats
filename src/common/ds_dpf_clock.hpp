@@ -5,11 +5,12 @@ static const char kPage[]="/fs/ram3/nbt-ds-dpf.view";
 enum { STEP_MS=250, PRESSURE_MS=500, EXHAUST_MS=2000, BOOST_MS=200, LEASE_MS=3500 };
 enum View { NORMAL, DPF, GAUGES, GRID, TRACE, XRAY };
 inline View focus(unsigned page,int tab) {
+    /* Fullscreen 11-tab layout: 0=X-Ray, 1=Turbo3D, 2=Fuel, 3=Engine3D, 4=Dpf3D, 5=Inj3D, 6=Batt3D, 7=ZF8HP3D, 8=0-100, 9=M-Grid, 10=Trace */
     if (page==90u || (page==95u && tab==0)) return XRAY;
-    if (page==30u || (page==95u && tab==3)) return DPF;
+    if (page==30u || (page==95u && tab==4)) return DPF;
     if (page==50u || (page==95u && tab==1)) return GAUGES;
-    if (page==95u && tab==7) return GRID;
-    if (page==95u && tab==8) return TRACE;
+    if (page==95u && tab==9) return GRID;
+    if (page==95u && tab==10) return TRACE;
     return NORMAL;
 }
 inline bool fast(View v) { return v==GAUGES || v==GRID || v==TRACE; }

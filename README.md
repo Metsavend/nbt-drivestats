@@ -5,9 +5,9 @@
 
 > **Website, Guides & BMW NBT Manager (Android APK):** **[https://nbt.metsavend.ee](https://nbt.metsavend.ee)**
 
-![NBT-DriveStats v0.7.2 — 7x 3D Widescreen Studio Views & Official BMW ISTA Service](docs/drivestats-3d-showcase.jpg)
+![NBT-DriveStats v0.7.3 — 7x 3D Widescreen Studio Views & Official BMW ISTA Service](docs/drivestats-3d-showcase.jpg)
 
-![NBT-DriveStats v0.7.2 — Native 3D Metallic Bevelled Fuel History](docs/drivestats-fuel-3d.png)
+![NBT-DriveStats v0.7.3 — Native 3D Metallic Bevelled Fuel History](docs/drivestats-fuel-3d.png)
 
 ![NBT-DriveStats Live on BMW F11 NBT](docs/drivestats-showcase.jpg)
 
@@ -17,7 +17,7 @@ Standalone **BMW NBT (iDrive 4, QNX 6.5.0 x86)** native iDrive app under **Vehic
 
 ---
 
-## Key Features (`v0.7.2` / R7.2)
+## Key Features (`v0.7.3` / R7.2)
 
 ### 1. 7× Native 3D Widescreen Studio Views (`960×385` ID4, 11 Tabs)
 - **Turbo 3D (`TURBO`)** — 3D Twin-Scroll Turbocharger + live Boost (`bar`), Peak Boost, Intake Air (`°C`), RPM, Rail Pressure (`bar`), Engine Oil (`°C`), and smooth Instant Fuel (`L/100`).
@@ -76,7 +76,7 @@ All routines are verified byte-for-byte from BMW F-series SGBD (`.prg`) definiti
 
 ## BMW NBT Manager v1.8.0 (Android Companion App)
 
-Pair `NBT-DriveStats v0.7.2` with the free **[BMW NBT Manager](https://nbt.metsavend.ee)** Android app over your car's Wi-Fi (`http://192.168.105.1:8000`) for:
+Pair `NBT-DriveStats v0.7.3` with the free **[BMW NBT Manager](https://nbt.metsavend.ee)** Android app over your car's Wi-Fi (`http://192.168.105.1:8000`) for:
 - **1-Click Wireless Installs & Updates** with safe A/B slots and Dual-Network 4G/5G + Car Wi-Fi routing.
 - **1-Click Shareable Car Health Report** — combines 30-ECU DTCs + ZF 8HP Clutches + Injectors + DPF + Battery Ah/SOH + EHC Air Suspension heights into one clean report ready to share via WhatsApp/Telegram.
 - **Sub-Tabbed `Car` (Faults / Live Cockpit / Service) & `Settings` (App & Car / SSH & ENET / ISTA Pack)** views with photorealistic 3D hardware visuals and full EN/ET UI.
@@ -86,7 +86,7 @@ Pair `NBT-DriveStats v0.7.2` with the free **[BMW NBT Manager](https://nbt.metsa
 ## Installation
 
 1. **1-Click Wireless (Recommended):** Open **BMW NBT Manager v1.8.0** → **Add-ons** → **1. Download** → **2. Install to Car** → **Reboot NBT**.
-2. **Manual Zip:** Download `NBT-DriveStats-v0.7.2-Addon.zip` from [Releases](https://github.com/Metsavend/nbt-drivestats/releases) and install via **Local .zip** in BMW NBT Manager or the NBT WebUI.
+2. **Manual Zip:** Download `NBT-DriveStats-v0.7.3-Addon.zip` from [Releases](https://github.com/Metsavend/nbt-drivestats/releases) and install via **Local .zip** in BMW NBT Manager or the NBT WebUI.
 3. **Python / Manual ENET Install:** See [installer/INSTALL.md](installer/INSTALL.md).
 
 ---

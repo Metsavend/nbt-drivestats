@@ -380,7 +380,7 @@ static void pollPowertrain(int s,UdsData& u) {
                 }
             }
         }
-        if (u.phase==0 || u.phase==4) readGroup(s,u,RPM,AIR_TEMP);
+        if ((u.phase & 1) == 0) readGroup(s,u,RPM,AIR_TEMP);
         if (u.phase==2 || u.phase==7) readGroup(s,u,COOLANT,OIL);
         if (c.engine->indirect) {
             unsigned char eb[16];
@@ -396,12 +396,9 @@ static void pollPowertrain(int s,UdsData& u) {
                     double v=(double)raw*0.003052-100.0;
                     if (v>=-5.0 && v<150.0) { u.injQtyMg=v; u.extraSensorMask|=2u; }
                 }
-            } else if (u.phase==5) {
-                if (udsReadDidList(s,HSFZ_ECU_DDE,0x4B5E,2,eb,sizeof(eb),350)>=2) {
-                    unsigned raw=((unsigned)eb[0]<<8)|eb[1];
-                    if (raw>100 && raw<15000) { u.oilPressBar=(double)raw*0.001; u.extraSensorMask|=4u; }
-                }
             }
+            /* Note: 0x4B5E is not a linear oil pressure sensor on DDE7 N47/N57 (read bogus 9.51 bar on F11 535xd);
+             * keep oilPressBar unset so ENGINE 3D cleanly displays verified DPF Soot / Diff Pressure instead. */
         }
     } else if (c.engine) {
         readValue(s,u,RPM);
@@ -464,12 +461,14 @@ static void pollBoostView(int s,UdsData& u) {
     bool staleBaro=!c.fresh(BARO,clock.started) || clock.started-c.seen[BARO]>=25000;
     if (staleBaro && clock.tick%5==0) companion=BARO;
     else if (grid && clock.tick%5==2) {
-        static const unsigned diesel[]={BAT,TEMP,SOOT,MODE,COOLANT,OIL};
+        static const unsigned diesel[]={RPM,BAT,TEMP,SOOT,RPM,MODE,COOLANT,OIL};
         static const unsigned petrol[]={RPM,AIR_TEMP,BAT,RPM,COOLANT,OIL};
-        unsigned slot=clock.slow++%6;
-        companion=c.engine->family==1?diesel[slot]:petrol[slot];
+        companion=c.engine->family==1?diesel[clock.slow++%8]:petrol[clock.slow++%6];
+    } else if (!grid && clock.tick%8==3) {
+        companion=RPM;
     } else if (!grid && clock.tick%25==7) {
-        companion=(clock.slow++%2)?COOLANT:OIL;
+        static const unsigned slowItems[]={COOLANT,OIL,AIR_TEMP};
+        companion=slowItems[clock.slow++%3];
     }
     if (!c.field(companion)) companion=RAIL;
     // Reuse only a just-confirmed intake/rail pair on the same live MOST
